@@ -73,7 +73,6 @@ class EnergyLocalsAPI:
             "Accept": "application/json, text/plain, */*",
             "Origin": PORTAL_URL,
             "Referer": f"{PORTAL_URL}/",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36",
         }
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
