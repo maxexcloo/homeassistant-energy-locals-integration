@@ -439,6 +439,30 @@ class TestRecorderRebuilds:
         assert result["total_kwh"] == pytest.approx(96.0)
         assert result["total_cost"] == pytest.approx(39.164)
 
+    async def test_gap_recovery_keeps_the_cumulative_baseline(self, freezer):
+        rewrite_day = self.day + datetime.timedelta(days=1)
+        next_day = rewrite_day + datetime.timedelta(days=1)
+        freezer.move_to(
+            datetime.datetime.combine(
+                rewrite_day + datetime.timedelta(days=30), datetime.time(), TZ_SYDNEY
+            )
+        )
+        await self._seed_statistics(
+            [self.first_day, next_day], [self.first_day, next_day]
+        )
+        self.api.get_data.side_effect = lambda day: (
+            _usage_data(day, total=24.0) if day in {rewrite_day, next_day} else []
+        )
+
+        await self.coordinator.async_refresh()
+
+        rows = await self._read_statistics()
+        assert self.coordinator.last_update_success
+        assert rows[self.statistic_ids[0]][23]["sum"] == 24.0
+        assert rows[self.statistic_ids[0]][24]["sum"] == 25.0
+        assert rows[self.statistic_ids[0]][-1]["sum"] == 72.0
+        assert rows[self.statistic_ids[1]][24]["sum"] == pytest.approx(25.299)
+
     @pytest.mark.parametrize("rebuild", ["automatic", "button"])
     @pytest.mark.parametrize("missing", ["day", "hour", "interval"])
     async def test_incomplete_rebuild_preserves_recorder_rows(self, rebuild, missing):

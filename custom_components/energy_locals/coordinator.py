@@ -15,7 +15,6 @@ from homeassistant.components.recorder.models import (
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
-    statistic_during_period,
     statistics_during_period,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -168,31 +167,9 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             ) from err
         return None, None
 
-    async def _async_change_since(self, statistic_id, start):
+    async def _async_read_hourly_statistics(self, statistic_ids, start, end, columns):
         try:
-            stats = await get_instance(self.hass).async_add_executor_job(
-                statistic_during_period,
-                self.hass,
-                start,
-                None,
-                statistic_id,
-                {"change"},
-                None,
-            )
-        except Exception as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="statistic_read_failed",
-                translation_placeholders={"statistic_id": statistic_id},
-            ) from err
-        return stats["change"] or 0.0
-
-    async def _async_first_missing_day(self, statistic_ids, first_day, end_day):
-        """Return the first day before `end_day` missing from either series."""
-        start = datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY)
-        end = datetime.datetime.combine(end_day, datetime.time(), TZ_SYDNEY)
-        try:
-            stats = await get_instance(self.hass).async_add_executor_job(
+            return await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
                 self.hass,
                 start,
@@ -200,7 +177,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 set(statistic_ids),
                 "hour",
                 None,
-                {"sum"},
+                columns,
             )
         except Exception as err:
             raise UpdateFailed(
@@ -208,6 +185,33 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_key="statistic_read_failed",
                 translation_placeholders={"statistic_id": ", ".join(statistic_ids)},
             ) from err
+
+    async def _async_rewrite_baselines(self, statistic_ids, start):
+        """Read the cumulative sums immediately before the recent rewrite window."""
+        stats = await self._async_read_hourly_statistics(
+            statistic_ids, start, None, {"sum", "change"}
+        )
+        baselines = []
+        for statistic_id in statistic_ids:
+            for row in stats.get(statistic_id, []):
+                if row.get("sum") is not None and row.get("change") is not None:
+                    baselines.append(row["sum"] - row["change"])
+                    break
+            else:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="statistic_read_failed",
+                    translation_placeholders={"statistic_id": statistic_id},
+                )
+        return baselines
+
+    async def _async_first_missing_day(self, statistic_ids, first_day, end_day):
+        """Return the first day before `end_day` missing from either series."""
+        start = datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY)
+        end = datetime.datetime.combine(end_day, datetime.time(), TZ_SYDNEY)
+        stats = await self._async_read_hourly_statistics(
+            statistic_ids, start, end, {"sum"}
+        )
         recorded = set.intersection(
             *(
                 {
@@ -357,8 +361,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             if curr <= last_day_syd:
                 # Rows are keyed by hour, so the refetched days replace their rows.
                 since = datetime.datetime.combine(curr, datetime.time(), TZ_SYDNEY)
-                g_kwh -= await self._async_change_since(id_e, since)
-                g_cost -= await self._async_change_since(id_c, since)
+                g_kwh, g_cost = await self._async_rewrite_baselines((id_e, id_c), since)
         else:
             curr = start_date
 
