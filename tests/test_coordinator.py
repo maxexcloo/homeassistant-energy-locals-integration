@@ -228,10 +228,9 @@ class TestEnergyLocalsCoordinator:
         assert metadata["unit_class"] == "energy"
         assert "has_mean" not in metadata
 
-    @pytest.mark.parametrize("retry_after", [0.0, 30.0])
-    async def test_failed_requests_back_off_and_honour_retry_after(self, retry_after):
+    async def test_transient_request_failures_back_off(self):
         self.api.get_data.side_effect = [
-            EnergyLocalsRateLimitError("slow down", retry_after=retry_after),
+            EnergyLocalsAPIError("offline"),
             EnergyLocalsAPIError("offline"),
             _usage_data(self.day),
         ]
@@ -242,8 +241,21 @@ class TestEnergyLocalsCoordinator:
             "custom_components.energy_locals.coordinator.asyncio.sleep"
         ) as sleep:
             result = await self.coordinator._perform_sync()
-        assert [call.args[0] for call in sleep.await_args_list] == [retry_after, 4]
+        assert sleep.await_count == 2
         assert result["total_kwh"] == pytest.approx(1.0)
+
+    async def test_rate_limit_defers_to_the_coordinator(self):
+        self.api.get_data.side_effect = EnergyLocalsRateLimitError(retry_after=120)
+        self.coordinator.async_get_statistic_total = AsyncMock(
+            return_value=(None, None)
+        )
+
+        await self.coordinator.async_refresh()
+
+        assert not self.coordinator.last_update_success
+        assert self.coordinator.last_exception.retry_after == 120
+        self.api.get_data.assert_awaited_once_with(self.day)
+        self.add_external_statistics.assert_not_called()
 
     async def test_zero_usage_history_remains_valid(self):
         self.api.get_data.return_value = _usage_data(self.day, total=0.0)

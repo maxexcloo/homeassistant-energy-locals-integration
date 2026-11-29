@@ -53,10 +53,9 @@ _LOGGER = logging.getLogger(__name__)
 _DATA_GRACE_DAYS = 3
 _GAP_RECOVERY_DAYS = 30
 _INTERVAL = datetime.timedelta(minutes=30)
-# Retry each day's request with doubling delays, honouring a bounded Retry-After.
+# Retry transient failures for each day with doubling delays.
 _RETRY_ATTEMPTS = 3
 _RETRY_DELAY = 2
-_RETRY_MAX_DELAY = 60
 
 
 type EnergyLocalsConfigEntry = ConfigEntry[EnergyLocalsCoordinator]
@@ -240,6 +239,13 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="account_access_denied"
                 ) from err
+            except EnergyLocalsRateLimitError as err:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="fetch_failed",
+                    translation_placeholders={"date": day.isoformat()},
+                    retry_after=math.ceil(err.retry_after) if err.retry_after else None,
+                ) from err
             except EnergyLocalsAPIError as err:
                 if attempt == _RETRY_ATTEMPTS - 1:
                     raise UpdateFailed(
@@ -247,13 +253,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                         translation_key="fetch_failed",
                         translation_placeholders={"date": day.isoformat()},
                     ) from err
-                delay = _RETRY_DELAY * 2**attempt
-                if (
-                    isinstance(err, EnergyLocalsRateLimitError)
-                    and err.retry_after is not None
-                ):
-                    delay = err.retry_after
-                await asyncio.sleep(min(delay, _RETRY_MAX_DELAY))
+                await asyncio.sleep(_RETRY_DELAY * 2**attempt)
 
     async def _async_validate_replacement(self, statistic_ids, statistics, end):
         """Require replacement rows for every existing, non-future recorder hour."""

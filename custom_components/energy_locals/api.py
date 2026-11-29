@@ -1,6 +1,11 @@
 """API client for the Energy Locals integration."""
 
+import datetime
 import logging
+import math
+from contextlib import asynccontextmanager
+from email.utils import parsedate_to_datetime
+from time import monotonic
 
 import aiohttp
 
@@ -31,34 +36,41 @@ class EnergyLocalsAuthError(EnergyLocalsAPIError):
 class EnergyLocalsRateLimitError(EnergyLocalsAPIError):
     """Raised when Energy Locals asks the client to slow down."""
 
-    def __init__(self, message, retry_after=None):
-        super().__init__(message)
+    def __init__(self, retry_after: float | None):
+        super().__init__("Energy Locals rate limited requests")
         self.retry_after = retry_after
 
 
 def _retry_after(resp):
-    """Return a Retry-After delay in seconds, ignoring HTTP-date values."""
+    """Return a Retry-After delay from seconds or an HTTP date."""
+    value = resp.headers.get(aiohttp.hdrs.RETRY_AFTER, "").strip()
+    if value.isascii() and value.isdecimal():
+        delay = float(value)
+        return delay if math.isfinite(delay) else None
     try:
-        return max(0.0, float(resp.headers.get("Retry-After")))
-    except TypeError, ValueError:
+        retry_at = parsedate_to_datetime(value)
+    except ValueError, OverflowError:
         return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=datetime.UTC)
+    return max(0.0, (retry_at - datetime.datetime.now(datetime.UTC)).total_seconds())
 
 
 class EnergyLocalsAPI:
     """Client for the Energy Locals MyAccount API."""
 
-    def __init__(self, session, username, password, account_id):
+    def __init__(self, session, username, password, account_id, *, retry_deadlines):
         self._session = session
         self._username = username
         self._password = password
         self._account_id = account_id
+        self._retry_deadlines = retry_deadlines
         self._token = None
 
     def _get_headers(self):
-        """Return headers that mimic a real Chrome browser."""
+        """Build headers for the MyAccount API."""
         headers = {
             "Accept": "application/json, text/plain, */*",
-            "Content-Type": "application/json",
             "Origin": PORTAL_URL,
             "Referer": f"{PORTAL_URL}/",
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36",
@@ -67,10 +79,26 @@ class EnergyLocalsAPI:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    def _post(self, url, payload):
-        return self._session.post(
+    @asynccontextmanager
+    async def _post(self, url, payload):
+        if (deadline := self._retry_deadlines.get(self._account_id)) is not None:
+            delay = deadline - monotonic()
+            if delay > 0:
+                raise EnergyLocalsRateLimitError(delay)
+            del self._retry_deadlines[self._account_id]
+
+        async with self._session.post(
             url, json=payload, headers=self._get_headers(), timeout=_TIMEOUT
-        )
+        ) as response:
+            if response.status == 429:
+                delay = _retry_after(response)
+                if delay:
+                    deadline = monotonic() + delay
+                    self._retry_deadlines[self._account_id] = max(
+                        deadline, self._retry_deadlines.get(self._account_id, deadline)
+                    )
+                raise EnergyLocalsRateLimitError(delay)
+            yield response
 
     async def login(self):
         """Authenticate and store the token."""
@@ -146,10 +174,6 @@ class EnergyLocalsAPI:
         if resp.status == 403:
             raise EnergyLocalsAccountError(
                 "Energy Locals denied access to the utility account"
-            )
-        if resp.status == 429:
-            raise EnergyLocalsRateLimitError(
-                "Energy Locals rate limited usage requests", _retry_after(resp)
             )
         resp.raise_for_status()
         return await resp.json(content_type=None)
