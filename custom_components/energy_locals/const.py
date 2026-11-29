@@ -11,6 +11,7 @@ PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
 CONF_ACCOUNT = "account_id"
 CONF_PRICE_SUPPLY_DOLLARS = "supply_price_dollars"
 CONF_PRICE_USAGE_DOLLARS = "usage_price_dollars"
+CONF_REBUILD_PENDING = "rebuild_pending"
 CONF_START_DATE = "start_date"
 CONF_TARIFF_EFFECTIVE_DATE = "tariff_effective_date"
 CONF_TARIFFS = "tariffs"

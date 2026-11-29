@@ -4,7 +4,6 @@ import datetime
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -20,6 +19,7 @@ from .const import (
     CONF_ACCOUNT,
     CONF_PRICE_SUPPLY_DOLLARS,
     CONF_PRICE_USAGE_DOLLARS,
+    CONF_REBUILD_PENDING,
     CONF_START_DATE,
     CONF_TARIFF_EFFECTIVE_DATE,
     CONF_TARIFFS,
@@ -173,15 +173,15 @@ class EnergyLocalsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "start_date_future"
 
             if not errors:
-                changed = user_input[CONF_START_DATE] != entry.data[CONF_START_DATE]
-                result = self.async_update_and_abort(entry, data_updates=user_input)
-                if changed and entry.state is ConfigEntryState.LOADED:
-                    entry.async_create_background_task(
-                        self.hass,
-                        entry.runtime_data.async_force_sync(),
-                        f"{DOMAIN} statistics rebuild",
-                    )
-                return result
+                options = dict(entry.options)
+                if user_input[CONF_START_DATE] != entry.data[CONF_START_DATE]:
+                    options[CONF_REBUILD_PENDING] = True
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates=user_input,
+                    options=options,
+                    reload_even_if_entry_is_unchanged=False,
+                )
 
         data = user_input or entry.data
         schema = vol.Schema(
@@ -223,7 +223,9 @@ class EnergyLocalsOptionsFlow(config_entries.OptionsFlowWithReload):
                 except ValueError:
                     errors["base"] = "invalid_price"
             if not errors:
-                return self.async_create_entry(data={CONF_TARIFFS: tariffs})
+                return self.async_create_entry(
+                    data={**self.config_entry.options, CONF_TARIFFS: tariffs}
+                )
 
         today = _today()
         current_tariff = tariff_for_date(tariffs, today)
