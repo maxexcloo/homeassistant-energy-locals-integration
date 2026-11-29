@@ -16,6 +16,7 @@ from .const import (
     CONF_PRICE_USAGE_DOLLARS,
     CONF_START_DATE,
     CONF_TARIFFS,
+    DATA_RETRY_DEADLINES,
     DOMAIN,
     PLATFORMS,
 )
@@ -58,6 +59,7 @@ async def async_setup_entry(
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
         entry.data[CONF_ACCOUNT],
+        retry_deadlines=hass.data.setdefault(DATA_RETRY_DEADLINES, {}),
     )
     try:
         await api.login()

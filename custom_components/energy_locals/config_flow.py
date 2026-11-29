@@ -23,6 +23,7 @@ from .const import (
     CONF_START_DATE,
     CONF_TARIFF_EFFECTIVE_DATE,
     CONF_TARIFFS,
+    DATA_RETRY_DEADLINES,
     DEFAULT_PRICE_SUPPLY_DOLLARS,
     DEFAULT_PRICE_USAGE_DOLLARS,
     DOMAIN,
@@ -34,7 +35,13 @@ from .tariffs import TARIFF_EFFECTIVE_FROM, tariff_for_date, upsert_tariff
 
 async def _async_validate_account(hass, username, password, account_id):
     """Validate credentials and account access with consistent form errors."""
-    api = EnergyLocalsAPI(async_get_clientsession(hass), username, password, account_id)
+    api = EnergyLocalsAPI(
+        async_get_clientsession(hass),
+        username,
+        password,
+        account_id,
+        retry_deadlines=hass.data.setdefault(DATA_RETRY_DEADLINES, {}),
+    )
     try:
         await api.get_data(_today() - datetime.timedelta(days=1))
     except EnergyLocalsAuthError:

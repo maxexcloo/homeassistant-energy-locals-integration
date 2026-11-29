@@ -148,7 +148,9 @@ async def test_setup_and_unload(hass):
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        api.assert_called_once_with(ANY, "user@example.com", "secret", "123")
+        api.assert_called_once_with(
+            ANY, "user@example.com", "secret", "123", retry_deadlines=ANY
+        )
         assert entry.state is ConfigEntryState.LOADED
         assert hass.states.get("sensor.energy_locals_123_usage").state == "unknown"
 

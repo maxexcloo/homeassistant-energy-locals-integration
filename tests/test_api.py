@@ -27,7 +27,11 @@ DATA_URL = DATA_URL_TEMPLATE.format("123")
 async def api(hass, aioclient_mock):
     """Return a client with a token so usage tests skip the login request."""
     api = EnergyLocalsAPI(
-        async_get_clientsession(hass), "user@example.com", "secret", "123"
+        async_get_clientsession(hass),
+        "user@example.com",
+        "secret",
+        "123",
+        retry_deadlines={},
     )
     api._token = "token"
     return api
@@ -54,15 +58,46 @@ async def test_usage_rejects_inaccessible_account(api, aioclient_mock):
 
 
 @pytest.mark.parametrize(
-    ("headers", "retry_after"), [({"Retry-After": "30"}, 30.0), ({}, None)]
+    ("headers", "retry_after"),
+    [
+        ({"Retry-After": "120"}, 120),
+        ({"Retry-After": "Sat, 08 Aug 2026 12:05:00 GMT"}, 300),
+        ({}, None),
+    ],
 )
 async def test_usage_rate_limit_reports_retry_after(
-    api, aioclient_mock, headers, retry_after
+    api, aioclient_mock, freezer, headers, retry_after
 ):
+    freezer.move_to("2026-08-08T12:00:00+00:00")
     aioclient_mock.post(DATA_URL, status=429, headers=headers)
     with pytest.raises(EnergyLocalsRateLimitError) as raised:
         await api.get_data(DAY)
     assert raised.value.retry_after == retry_after
+
+
+async def test_login_cooldown_survives_client_replacement(hass, aioclient_mock):
+    session = async_get_clientsession(hass)
+    retry_deadlines = {}
+    api = EnergyLocalsAPI(
+        session, "user@example.com", "secret", "123", retry_deadlines=retry_deadlines
+    )
+    aioclient_mock.post(DATA_URL, status=401)
+    aioclient_mock.post(LOGIN_URL, status=429, headers={"Retry-After": "120"})
+    api._token = "expired"
+
+    with pytest.raises(EnergyLocalsRateLimitError) as limited:
+        await api.get_data(DAY)
+
+    assert limited.value.retry_after == 120
+
+    replacement = EnergyLocalsAPI(
+        session, "user@example.com", "secret", "123", retry_deadlines=retry_deadlines
+    )
+    with pytest.raises(EnergyLocalsRateLimitError) as suppressed:
+        await replacement.login()
+
+    assert 0 < suppressed.value.retry_after <= 120
+    assert aioclient_mock.call_count == 2
 
 
 async def test_usage_transport_failure_is_not_empty_data(api, aioclient_mock):
