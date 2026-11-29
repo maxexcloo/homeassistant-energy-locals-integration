@@ -27,6 +27,7 @@ from custom_components.energy_locals.api import (
 from custom_components.energy_locals.button import EnergyLocalsRebuildButton
 from custom_components.energy_locals.const import (
     CONF_ACCOUNT,
+    CONF_REBUILD_PENDING,
     CONF_START_DATE,
     CONF_TARIFFS,
     DOMAIN,
@@ -569,6 +570,47 @@ class TestRecorderRebuilds:
             assert after[statistic_id][-1]["sum"] == pytest.approx(total)
             assert after[statistic_id][-1]["state"] == pytest.approx(total)
         assert result["total_kwh"] == pytest.approx(4.0)
+
+    async def test_reconfigure_retries_incomplete_backfill_after_reload(self):
+        hass = self.hass
+        hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, CONF_START_DATE: self.day.isoformat()}
+        )
+        await self._seed_statistics([self.day], [self.day])
+        self.api.get_data.side_effect = lambda day: _usage_data(day, total=24.0)
+
+        with patch(
+            "custom_components.energy_locals.EnergyLocalsAPI", return_value=self.api
+        ):
+            assert await hass.config_entries.async_setup(self.entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+            before = await self._read_statistics()
+            self.api.get_data.side_effect = lambda day: (
+                [] if day == self.first_day else _usage_data(day, total=24.0)
+            )
+
+            flow = await self.entry.start_reconfigure_flow(hass)
+            result = await hass.config_entries.flow.async_configure(
+                flow["flow_id"], {CONF_START_DATE: self.first_day.isoformat()}
+            )
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert result["reason"] == "reconfigure_successful"
+            assert self.entry.data[CONF_START_DATE] == self.first_day.isoformat()
+            assert self.entry.options[CONF_REBUILD_PENDING]
+            assert await self._read_statistics() == before
+            registry = ir.async_get(hass)
+            assert registry.async_get_issue(DOMAIN, self.entry.entry_id)
+
+            self.api.get_data.side_effect = lambda day: _usage_data(day, total=24.0)
+            assert await hass.config_entries.async_reload(self.entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+            rows = await self._read_statistics()
+            assert self.entry.runtime_data.last_update_success
+            assert all(len(series) == 48 for series in rows.values())
+            assert rows[self.statistic_ids[0]][-1]["sum"] == 48.0
+            assert CONF_REBUILD_PENDING not in self.entry.options
+            assert registry.async_get_issue(DOMAIN, self.entry.entry_id) is None
 
     @pytest.mark.parametrize("later", [False, True])
     async def test_changed_start_date_rebuilds_or_keeps_existing_history(self, later):

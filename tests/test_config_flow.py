@@ -1,10 +1,9 @@
 """Configuration, reauthentication, reconfiguration and tariff options flows."""
 
 import datetime
-from unittest.mock import ANY, AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers.data_entry_flow import _BaseFlowManagerView
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -258,27 +257,3 @@ async def test_options_store_tariffs(hass, prices, effective_offset, schedule):
     assert result["type"] == "create_entry"
     assert entry.options == {CONF_TARIFFS: expected}
     assert entry.data == before
-
-
-@pytest.mark.usefixtures("mock_setup")
-async def test_changed_start_date_starts_a_rebuild(hass):
-    """A date change must rebuild rather than continue from the last import."""
-    changed = (_today() - datetime.timedelta(days=4)).isoformat()
-    entry = _entry(hass, datetime.date.fromisoformat(changed))
-    hass.config_entries.async_update_entry(
-        entry,
-        data={
-            **entry.data,
-            CONF_START_DATE: (_today() - datetime.timedelta(days=3)).isoformat(),
-        },
-    )
-    entry.mock_state(hass, ConfigEntryState.LOADED)
-    entry.runtime_data = Mock(async_force_sync=AsyncMock())
-    result = await entry.start_reconfigure_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_START_DATE: changed}
-    )
-    await hass.async_block_till_done()
-    assert result["reason"] == "reconfigure_successful"
-    assert entry.data[CONF_START_DATE] == changed
-    entry.runtime_data.async_force_sync.assert_awaited_once()

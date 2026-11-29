@@ -35,6 +35,7 @@ from .const import (
     CONF_ACCOUNT,
     CONF_PRICE_SUPPLY_DOLLARS,
     CONF_PRICE_USAGE_DOLLARS,
+    CONF_REBUILD_PENDING,
     CONF_START_DATE,
     CONF_TARIFFS,
     DOMAIN,
@@ -285,7 +286,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
     async def _async_update_data(self):
         entry = self.config_entry
         try:
-            result = await self._perform_sync(
+            return await self._perform_sync(
                 force_rebuild=asyncio.current_task() in self._rebuild_tasks
             )
         except _IncompleteRebuild:
@@ -299,13 +300,27 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_placeholders={"entry_title": entry.title},
             )
             raise
-        ir.async_delete_issue(self.hass, DOMAIN, entry.entry_id)
-        return result
+
+    async def _async_confirm_backfill(self, statistic_ids, first_hour):
+        """Confirm that both series have committed the start of the backfill."""
+        await get_instance(self.hass).async_block_till_done()
+        stats = await self._async_read_hourly_statistics(
+            statistic_ids,
+            first_hour,
+            first_hour + datetime.timedelta(hours=1),
+            {"sum"},
+        )
+        if not all(stats.get(statistic_id) for statistic_id in statistic_ids):
+            raise UpdateFailed(
+                translation_domain=DOMAIN, translation_key="rebuild_failed"
+            )
 
     async def _perform_sync(self, *, force_rebuild=False):
-        conf = self.config_entry.data
+        entry = self.config_entry
+        conf = entry.data
         start_date = datetime.date.fromisoformat(conf[CONF_START_DATE])
-        tariffs = self.config_entry.options[CONF_TARIFFS]
+        tariffs = entry.options[CONF_TARIFFS]
+        pending_rebuild = entry.options.get(CONF_REBUILD_PENDING, False)
 
         account_id = conf[CONF_ACCOUNT]
         id_e, id_c = statistic_ids(account_id)
@@ -332,7 +347,12 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         clear_before_import = any(
             ts is not None and ts >= today_ts for ts in (last_ts_e, last_ts_c)
         )
-        is_rebuilding = force_rebuild or series_out_of_sync or clear_before_import
+        is_rebuilding = (
+            force_rebuild
+            or pending_rebuild
+            or series_out_of_sync
+            or clear_before_import
+        )
 
         if series_out_of_sync:
             _LOGGER.warning(
@@ -470,5 +490,14 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 ),
                 st_c_all,
             )
+
+        if pending_rebuild:
+            await self._async_confirm_backfill((id_e, id_c), st_e_all[0]["start"])
+        if is_rebuilding and entry.data[CONF_START_DATE] == conf[CONF_START_DATE]:
+            if pending_rebuild:
+                options = dict(entry.options)
+                options.pop(CONF_REBUILD_PENDING, None)
+                self.hass.config_entries.async_update_entry(entry, options=options)
+            ir.async_delete_issue(self.hass, DOMAIN, entry.entry_id)
 
         return _result(price_kwh, g_cost, g_kwh)
