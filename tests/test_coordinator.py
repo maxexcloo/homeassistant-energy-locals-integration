@@ -412,6 +412,33 @@ class TestRecorderRebuilds:
         assert rows[-1]["sum"] == pytest.approx(15.0)
         assert result["total_kwh"] == pytest.approx(15.0)
 
+    async def test_normal_sync_fills_a_skipped_historical_day(self, freezer):
+        """A day skipped as incomplete is imported once its readings arrive."""
+        freezer.move_to("2026-10-21T00:00:00+00:00")
+        later_days = [self.first_day + datetime.timedelta(days=n) for n in range(1, 5)]
+        self.api.get_data.side_effect = [[]] + [
+            _usage_data(day, total=12.0) for day in later_days
+        ]
+        result = await self.coordinator._perform_sync()
+        assert result["total_kwh"] == pytest.approx(48.0)
+
+        self.api.get_data.side_effect = [_usage_data(self.first_day, total=48.0)] + [
+            _usage_data(day, total=12.0) for day in later_days
+        ]
+        await async_wait_recording_done(self.hass)
+        result = await self.coordinator._perform_sync()
+
+        after = await self._read_statistics()
+        for rows in after.values():
+            assert len(rows) == 120
+            sums = [row["sum"] for row in rows]
+            assert sums == sorted(sums)
+        assert after[self.statistic_ids[0]][-1]["sum"] == pytest.approx(96.0)
+        # Five supply charges plus 96 kWh at 0.359 per kWh.
+        assert after[self.statistic_ids[1]][-1]["sum"] == pytest.approx(39.164)
+        assert result["total_kwh"] == pytest.approx(96.0)
+        assert result["total_cost"] == pytest.approx(39.164)
+
     @pytest.mark.parametrize("rebuild", ["automatic", "button"])
     @pytest.mark.parametrize("missing", ["day", "hour", "interval"])
     async def test_incomplete_rebuild_preserves_recorder_rows(self, rebuild, missing):

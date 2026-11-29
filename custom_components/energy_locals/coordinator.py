@@ -48,8 +48,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Energy Locals reports readings it has not published yet as zero, so recent days
 # are fetched again on every sync. Older incomplete days are skipped unless
-# rebuilding.
+# rebuilding, and normal syncs refetch from the first day missing from the
+# recorder within the recovery window, so late readings fill the gap.
 _DATA_GRACE_DAYS = 3
+_GAP_RECOVERY_DAYS = 30
 _INTERVAL = datetime.timedelta(minutes=30)
 # Retry each day's request with doubling delays, honouring a bounded Retry-After.
 _RETRY_ATTEMPTS = 3
@@ -185,6 +187,41 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             ) from err
         return stats["change"] or 0.0
 
+    async def _async_first_missing_day(self, statistic_ids, first_day, end_day):
+        """Return the first day before `end_day` missing from either series."""
+        start = datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY)
+        end = datetime.datetime.combine(end_day, datetime.time(), TZ_SYDNEY)
+        try:
+            stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                start,
+                end,
+                set(statistic_ids),
+                "hour",
+                None,
+                {"sum"},
+            )
+        except Exception as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="statistic_read_failed",
+                translation_placeholders={"statistic_id": ", ".join(statistic_ids)},
+            ) from err
+        recorded = set.intersection(
+            *(
+                {
+                    datetime.datetime.fromtimestamp(row["start"], TZ_SYDNEY).date()
+                    for row in stats.get(statistic_id, [])
+                }
+                for statistic_id in statistic_ids
+            )
+        )
+        day = first_day
+        while day < end_day and day in recorded:
+            day += datetime.timedelta(days=1)
+        return day
+
     async def _async_fetch_day(self, day):
         """Fetch one day's intervals, retrying transient API failures."""
         for attempt in range(_RETRY_ATTEMPTS):
@@ -310,6 +347,13 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                     today_syd - datetime.timedelta(days=_DATA_GRACE_DAYS),
                 ),
             )
+            recovery_start = max(
+                start_date, today_syd - datetime.timedelta(days=_GAP_RECOVERY_DAYS)
+            )
+            if recovery_start < curr:
+                curr = await self._async_first_missing_day(
+                    (id_e, id_c), recovery_start, curr
+                )
             if curr <= last_day_syd:
                 # Rows are keyed by hour, so the refetched days replace their rows.
                 since = datetime.datetime.combine(curr, datetime.time(), TZ_SYDNEY)
