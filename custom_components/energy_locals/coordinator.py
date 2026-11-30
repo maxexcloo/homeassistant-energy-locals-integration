@@ -97,6 +97,11 @@ def _is_day_complete(starts: list[datetime.datetime], day: datetime.date) -> boo
     return len(starts) == len(expected) and set(starts) == expected
 
 
+def _hour_start(start):
+    """Use standard time when a wall-clock hour repeats."""
+    return start.replace(minute=0, tzinfo=TZ_SYDNEY, fold=1).astimezone(datetime.UTC)
+
+
 def _result(price_kwh, total_cost, total_kwh):
     return {
         "last_synced": dt_util.now(),
@@ -206,7 +211,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         return baselines
 
     async def _async_first_missing_day(self, statistic_ids, first_day, end_day):
-        """Return the first day before `end_day` missing from either series."""
+        """Return the first day before `end_day` with missing hours in either series."""
         start = datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY)
         end = datetime.datetime.combine(end_day, datetime.time(), TZ_SYDNEY)
         stats = await self._async_read_hourly_statistics(
@@ -215,14 +220,23 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         recorded = set.intersection(
             *(
                 {
-                    datetime.datetime.fromtimestamp(row["start"], TZ_SYDNEY).date()
+                    row["start"]
                     for row in stats.get(statistic_id, [])
+                    if row.get("sum") is not None
                 }
                 for statistic_id in statistic_ids
             )
         )
         day = first_day
-        while day < end_day and day in recorded:
+        while day < end_day:
+            expected = {
+                _hour_start(
+                    datetime.datetime.combine(day, datetime.time(hour))
+                ).timestamp()
+                for hour in range(24)
+            }
+            if not expected <= recorded:
+                break
             day += datetime.timedelta(days=1)
         return day
 
@@ -255,13 +269,13 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                     ) from err
                 await asyncio.sleep(_RETRY_DELAY * 2**attempt)
 
-    async def _async_validate_replacement(self, statistic_ids, statistics, end):
-        """Require replacement rows for every existing, non-future recorder hour."""
+    async def _async_validate_replacement(self, statistic_ids, statistics, start, end):
+        """Require replacement rows for every existing recorder hour in the window."""
         try:
             existing = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
                 self.hass,
-                datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+                start,
                 end,
                 set(statistic_ids),
                 "hour",
@@ -301,19 +315,24 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             )
             raise
 
-    async def _async_confirm_backfill(self, statistic_ids, first_hour):
-        """Confirm that both series have committed the start of the backfill."""
+    async def _async_confirm_rebuild(self, statistic_ids, series):
+        """Confirm that Recorder saved both rebuilt series."""
         await get_instance(self.hass).async_block_till_done()
         stats = await self._async_read_hourly_statistics(
             statistic_ids,
-            first_hour,
-            first_hour + datetime.timedelta(hours=1),
+            series[0][0]["start"],
+            None,
             {"sum"},
         )
-        if not all(stats.get(statistic_id) for statistic_id in statistic_ids):
-            raise UpdateFailed(
-                translation_domain=DOMAIN, translation_key="rebuild_failed"
-            )
+        for statistic_id, rows in zip(statistic_ids, series, strict=True):
+            expected = {row["start"].timestamp(): row["sum"] for row in rows}
+            saved = {
+                row["start"]: row.get("sum") for row in stats.get(statistic_id, [])
+            }
+            if saved != expected:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN, translation_key="rebuild_failed"
+                )
 
     async def _perform_sync(self, *, force_rebuild=False):
         entry = self.config_entry
@@ -400,6 +419,11 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
         st_e_all = []
         st_c_all = []
+        replacement_start = (
+            datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+            if is_rebuilding
+            else None
+        )
 
         while curr < today_syd:
             intervals = _interval_starts(await self._async_fetch_day(curr))
@@ -418,6 +442,10 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                         return _result(price_kwh, db_cost, db_kwh)
                     break
                 _LOGGER.debug("Skipping incomplete historical day %s", curr)
+                if last_day_syd and curr <= last_day_syd and replacement_start is None:
+                    replacement_start = datetime.datetime.combine(
+                        curr, datetime.time(), TZ_SYDNEY
+                    )
                 curr += datetime.timedelta(days=1)
                 continue
 
@@ -425,10 +453,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             day_tariff = tariff_for_date(tariffs, curr)
 
             for p, start in intervals:
-                # Read a repeated wall time as standard time.
-                t_utc = start.replace(minute=0, tzinfo=TZ_SYDNEY, fold=1).astimezone(
-                    datetime.UTC
-                )
+                t_utc = _hour_start(start)
                 try:
                     buckets[t_utc] += _extract_value(p)
                 except (KeyError, TypeError, ValueError) as err:
@@ -458,8 +483,10 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_domain=DOMAIN, translation_key="no_valid_history"
             )
 
-        if is_rebuilding:
-            await self._async_validate_replacement((id_e, id_c), st_e_all, today_start)
+        if replacement_start is not None:
+            await self._async_validate_replacement(
+                (id_e, id_c), st_e_all, replacement_start, today_start
+            )
 
         # The recorder runs queued tasks in order, so the clear finishes before the
         # imports below without waiting for it.
@@ -491,8 +518,8 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 st_c_all,
             )
 
-        if pending_rebuild:
-            await self._async_confirm_backfill((id_e, id_c), st_e_all[0]["start"])
+        if is_rebuilding:
+            await self._async_confirm_rebuild((id_e, id_c), (st_e_all, st_c_all))
         if is_rebuilding and entry.data[CONF_START_DATE] == conf[CONF_START_DATE]:
             if pending_rebuild:
                 options = dict(entry.options)
