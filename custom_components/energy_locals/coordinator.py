@@ -269,8 +269,8 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                     ) from err
                 await asyncio.sleep(_RETRY_DELAY * 2**attempt)
 
-    async def _async_validate_replacement(self, statistic_ids, statistics, start, end):
-        """Require replacement rows for every existing recorder hour in the window."""
+    async def _async_covers_recorded_hours(self, statistic_ids, statistics, start, end):
+        """Check for replacement rows for every recorded hour in the window."""
         try:
             existing = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
@@ -288,14 +288,11 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_key="replacement_validation_failed",
             ) from err
         replacement_starts = {row["start"].timestamp() for row in statistics}
-        if any(
-            row["start"] not in replacement_starts
+        return all(
+            row["start"] in replacement_starts
             for rows in existing.values()
             for row in rows
-        ):
-            raise _IncompleteRebuild(
-                translation_domain=DOMAIN, translation_key="replacement_incomplete"
-            )
+        )
 
     async def _async_update_data(self):
         entry = self.config_entry
@@ -480,9 +477,15 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_domain=DOMAIN, translation_key="no_valid_history"
             )
 
-        if replacement_start is not None:
-            await self._async_validate_replacement(
+        if (
+            replacement_start is not None
+            and not await self._async_covers_recorded_hours(
                 (id_e, id_c), st_e_all, replacement_start, today_start
+            )
+        ):
+            failure = _IncompleteRebuild if is_rebuilding else UpdateFailed
+            raise failure(
+                translation_domain=DOMAIN, translation_key="replacement_incomplete"
             )
 
         if has_future_rows:

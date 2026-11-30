@@ -121,7 +121,7 @@ class TestEnergyLocalsCoordinator:
         self.entry = _entry(self.day)
         self.entry.add_to_hass(hass)
         self.coordinator = EnergyLocalsCoordinator(hass, self.api, self.entry)
-        self.coordinator._async_validate_replacement = AsyncMock()
+        self.coordinator._async_covers_recorded_hours = AsyncMock(return_value=True)
         with patch(
             "custom_components.energy_locals.coordinator.async_add_external_statistics"
         ) as statistics:
@@ -464,6 +464,17 @@ class TestRecorderRebuilds:
         )
         days = [self.first_day, rewrite_day, next_day]
         await self._seed_statistics(days, days, partial_day=rewrite_day)
+        before = await self._read_statistics()
+        self.api.get_data.side_effect = lambda day: (
+            _usage_data(day, total=24.0) if day == next_day else []
+        )
+        await self.coordinator.async_refresh()
+        assert not self.coordinator.last_update_success
+        assert await self._read_statistics() == before
+        assert (
+            ir.async_get(self.hass).async_get_issue(DOMAIN, self.entry.entry_id) is None
+        )
+
         self.api.get_data.side_effect = lambda day: (
             _usage_data(day, total=24.0) if day in {rewrite_day, next_day} else []
         )
