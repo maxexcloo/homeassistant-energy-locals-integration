@@ -15,8 +15,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.components.recorder.common import (
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.components.recorder.common import (
     async_wait_recording_done,
 )
 
@@ -725,3 +725,20 @@ class TestRecorderRebuilds:
                 == self.day
             )
         assert after[self.statistic_ids[0]][-1]["sum"] == pytest.approx(2.0)
+
+    async def test_failed_import_preserves_history_when_removing_future_rows(self):
+        days = [self.first_day, self.day, self.day + datetime.timedelta(days=2)]
+        await self._seed_statistics(days, days)
+        before = await self._read_statistics()
+        self.api.get_data.side_effect = _usage_data
+
+        with patch(
+            "custom_components.energy_locals.coordinator.async_add_external_statistics"
+        ):
+            await self.coordinator.async_refresh()
+
+        after = await self._read_statistics()
+        assert not self.coordinator.last_update_success
+        assert after == {
+            statistic_id: rows[:48] for statistic_id, rows in before.items()
+        }
