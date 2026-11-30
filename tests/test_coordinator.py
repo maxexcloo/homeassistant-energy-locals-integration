@@ -202,6 +202,7 @@ class TestEnergyLocalsCoordinator:
         self.add_external_statistics.assert_not_called()
 
     async def test_complete_manual_rebuild_updates_existing_statistics(self):
+        self.coordinator._async_confirm_rebuild = AsyncMock()
         last_start = datetime.datetime.combine(
             self.day, datetime.time(23), tzinfo=TZ_SYDNEY
         ).timestamp()
@@ -293,7 +294,7 @@ class TestRecorderRebuilds:
         self.coordinator = EnergyLocalsCoordinator(hass, self.api, self.entry)
         self.statistic_ids = statistic_ids("123")
 
-    async def _seed_statistics(self, usage_days, cost_days):
+    async def _seed_statistics(self, usage_days, cost_days, *, partial_day=None):
         for statistic_id, days, unit, unit_class in (
             (self.statistic_ids[0], usage_days, "kWh", "energy"),
             (self.statistic_ids[1], cost_days, "AUD", None),
@@ -305,6 +306,7 @@ class TestRecorderRebuilds:
                     .astimezone(datetime.UTC)
                     for day in days
                     for point in _usage_data(day)
+                    if day != partial_day or point["dateValue"].endswith("T00:00:00")
                 }
             )
             async_add_external_statistics(
@@ -460,9 +462,8 @@ class TestRecorderRebuilds:
                 rewrite_day + datetime.timedelta(days=30), datetime.time(), TZ_SYDNEY
             )
         )
-        await self._seed_statistics(
-            [self.first_day, next_day], [self.first_day, next_day]
-        )
+        days = [self.first_day, rewrite_day, next_day]
+        await self._seed_statistics(days, days, partial_day=rewrite_day)
         self.api.get_data.side_effect = lambda day: (
             _usage_data(day, total=24.0) if day in {rewrite_day, next_day} else []
         )
@@ -563,7 +564,8 @@ class TestRecorderRebuilds:
         assert await self._read_statistics() == before
         self.api.get_data.assert_called_once_with(older_day)
 
-    async def test_complete_manual_rebuild_updates_recorder_rows(self):
+    @pytest.mark.parametrize("skip_cost", [False, True])
+    async def test_manual_rebuild_checks_recorder_rows(self, skip_cost):
         days = [self.first_day, self.day]
         await self._seed_statistics(days, days)
         before = await self._read_statistics()
@@ -572,16 +574,36 @@ class TestRecorderRebuilds:
             _usage_data(self.day, total=3.0),
         ]
 
-        result = await self.coordinator._perform_sync(force_rebuild=True)
+        def import_statistics(hass, metadata, statistics):
+            if not skip_cost or metadata["statistic_id"] == self.statistic_ids[0]:
+                async_add_external_statistics(hass, metadata, statistics)
+
+        button = EnergyLocalsRebuildButton(self.coordinator, "force_rebuild")
+        expected = (
+            pytest.raises(
+                HomeAssistantError,
+                check=lambda err: err.translation_key == "rebuild_failed",
+            )
+            if skip_cost
+            else nullcontext()
+        )
+        with (
+            patch(
+                "custom_components.energy_locals.coordinator.async_add_external_statistics",
+                side_effect=import_statistics,
+            ),
+            expected,
+        ):
+            await button.async_press()
 
         after = await self._read_statistics()
-        for statistic_id, total in zip(self.statistic_ids, (4.0, 3.316), strict=True):
+        totals = (4.0, before[self.statistic_ids[1]][-1]["sum"] if skip_cost else 3.316)
+        for statistic_id, total in zip(self.statistic_ids, totals, strict=True):
             assert [row["start"] for row in after[statistic_id]] == [
                 row["start"] for row in before[statistic_id]
             ]
             assert after[statistic_id][-1]["sum"] == pytest.approx(total)
             assert after[statistic_id][-1]["state"] == pytest.approx(total)
-        assert result["total_kwh"] == pytest.approx(4.0)
 
     async def test_reconfigure_retries_incomplete_backfill_after_reload(self):
         hass = self.hass
