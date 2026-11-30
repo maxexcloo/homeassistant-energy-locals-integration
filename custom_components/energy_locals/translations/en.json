@@ -28,7 +28,7 @@
         }
       },
       "reconfigure": {
-        "description": "Moving the import start date earlier rebuilds history from the new date. If that history is incomplete, the existing statistics are kept.",
+        "description": "If the new start date is before your first tariff, add a tariff under Configure effective on or before that date, then return here. Moving the start date earlier rebuilds history. If that history is incomplete, the existing statistics are kept.",
         "title": "Reconfigure Energy Locals",
         "data": {
           "start_date": "Import Start Date (YYYY-MM-DD)"
