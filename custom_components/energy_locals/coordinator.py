@@ -352,7 +352,6 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
         today_syd = datetime.datetime.now(TZ_SYDNEY).date()
         today_start = datetime.datetime.combine(today_syd, datetime.time(), TZ_SYDNEY)
-        today_ts = today_start.timestamp()
         current_tariff = tariff_for_date(tariffs, today_syd)
         price_kwh = current_tariff[CONF_PRICE_USAGE_DOLLARS]
         last_day_syd = (
@@ -363,14 +362,12 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             else None
         )
         series_out_of_sync = last_ts_e != last_ts_c
-        clear_before_import = any(
-            ts is not None and ts >= today_ts for ts in (last_ts_e, last_ts_c)
+        latest_ts = max(
+            (ts for ts in (last_ts_e, last_ts_c) if ts is not None), default=None
         )
+        has_future_rows = latest_ts is not None and latest_ts >= today_start.timestamp()
         is_rebuilding = (
-            force_rebuild
-            or pending_rebuild
-            or series_out_of_sync
-            or clear_before_import
+            force_rebuild or pending_rebuild or series_out_of_sync or has_future_rows
         )
 
         if series_out_of_sync:
@@ -488,13 +485,16 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 (id_e, id_c), st_e_all, replacement_start, today_start
             )
 
-        # The recorder runs queued tasks in order, so the clear finishes before the
-        # imports below without waiting for it.
-        if clear_before_import:
+        if has_future_rows:
             _LOGGER.warning(
-                "Clearing Energy Locals statistics with future rows: %s", [id_e, id_c]
+                "Removing future Energy Locals statistics: %s", [id_e, id_c]
             )
-            get_instance(self.hass).async_clear_statistics([id_e, id_c])
+            get_instance(self.hass).async_clear_statistics(
+                [id_e, id_c],
+                start_time=today_start,
+                end_time=datetime.datetime.fromtimestamp(latest_ts, datetime.UTC)
+                + datetime.timedelta(hours=1),
+            )
 
         if st_e_all:
             async_add_external_statistics(

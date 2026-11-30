@@ -6,7 +6,7 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers.data_entry_flow import _BaseFlowManagerView
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.energy_locals.api import (
     EnergyLocalsAccountError,
