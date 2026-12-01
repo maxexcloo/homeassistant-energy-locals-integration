@@ -111,9 +111,6 @@
     "replacement_unavailable": {
       "message": "No replacement history is available to import."
     },
-    "replacement_validation_failed": {
-      "message": "Unable to validate the replacement statistics."
-    },
     "statistic_read_failed": {
       "message": "Unable to read statistic {statistic_id}."
     }
