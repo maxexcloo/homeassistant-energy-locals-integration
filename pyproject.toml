@@ -1,4 +1,5 @@
 [tool.pytest.ini_options]
+# Let Home Assistant install its httpx alias before respx is imported.
 addopts = "-p no:respx"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
