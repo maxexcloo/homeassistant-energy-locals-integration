@@ -103,7 +103,7 @@
       "message": "Energy Locals could not rebuild statistics. Check the Home Assistant logs for details."
     },
     "replacement_incomplete": {
-      "message": "Rebuild stopped because the replacement history is incomplete."
+      "message": "Kept the existing statistics because the replacement history is incomplete."
     },
     "replacement_incomplete_day": {
       "message": "Rebuild stopped because the replacement history is incomplete for {date}."
