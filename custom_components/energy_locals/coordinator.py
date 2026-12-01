@@ -271,22 +271,9 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_covers_recorded_hours(self, statistic_ids, statistics, start, end):
         """Check for replacement rows for every recorded hour in the window."""
-        try:
-            existing = await get_instance(self.hass).async_add_executor_job(
-                statistics_during_period,
-                self.hass,
-                start,
-                end,
-                set(statistic_ids),
-                "hour",
-                None,
-                {"sum"},
-            )
-        except Exception as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="replacement_validation_failed",
-            ) from err
+        existing = await self._async_read_hourly_statistics(
+            statistic_ids, start, end, {"sum"}
+        )
         replacement_starts = {row["start"].timestamp() for row in statistics}
         return all(
             row["start"] in replacement_starts
