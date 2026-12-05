@@ -34,6 +34,17 @@ SENSORS = (
         value_fn=lambda data: round(data["total_cost"], 2),
     ),
     EnergyLocalsSensorEntityDescription(
+        key="cost_last_30_days",
+        translation_key="cost_last_30_days",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement="AUD",
+        value_fn=lambda data: (
+            None
+            if data["cost_last_30_days"] is None
+            else round(data["cost_last_30_days"], 2)
+        ),
+    ),
+    EnergyLocalsSensorEntityDescription(
         key="last_synced",
         translation_key="last_synced",
         device_class=SensorDeviceClass.TIMESTAMP,
