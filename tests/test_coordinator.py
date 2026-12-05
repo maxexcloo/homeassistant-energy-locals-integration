@@ -488,6 +488,18 @@ class TestRecorderRebuilds:
         assert rows[self.statistic_ids[0]][-1]["sum"] == 72.0
         assert rows[self.statistic_ids[1]][24]["sum"] == pytest.approx(25.299)
 
+    @pytest.mark.parametrize("gap", [False, True])
+    async def test_cost_last_30_days_needs_every_hour_in_the_window(self, gap):
+        """Cost covers the 30 days ending with the latest imported day."""
+        days = [self.day - datetime.timedelta(days=n) for n in range(31, -1, -1)]
+        await self._seed_statistics(
+            days, [day for day in days if not gap or day != days[10]]
+        )
+        cost = await self.coordinator._async_cost_last_30_days(self.statistic_ids[1])
+        # Each seeded hour adds 1, and the window includes the 23-hour day when
+        # daylight saving starts.
+        assert cost == (None if gap else 719.0)
+
     @pytest.mark.parametrize("rebuild", ["automatic", "button"])
     @pytest.mark.parametrize("missing", ["day", "hour", "interval"])
     async def test_incomplete_rebuild_preserves_recorder_rows(self, rebuild, missing):

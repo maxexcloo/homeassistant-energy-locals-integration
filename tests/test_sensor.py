@@ -51,6 +51,10 @@ async def test_entities_use_documented_ids_and_report_sync_data(hass):
                 }
             ),
         ) as perform_sync,
+        patch(
+            "custom_components.energy_locals.EnergyLocalsCoordinator._async_cost_last_30_days",
+            new=AsyncMock(return_value=None),
+        ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -62,6 +66,7 @@ async def test_entities_use_documented_ids_and_report_sync_data(hass):
         } == {
             "button.energy_locals_123_rebuild_statistics",
             "sensor.energy_locals_123_cost",
+            "sensor.energy_locals_123_cost_last_30_days",
             "sensor.energy_locals_123_last_synced",
             "sensor.energy_locals_123_usage",
             "sensor.energy_locals_123_usage_price",
@@ -72,6 +77,10 @@ async def test_entities_use_documented_ids_and_report_sync_data(hass):
         assert device.entry_type is dr.DeviceEntryType.SERVICE
         assert device.name == "Energy Locals (123)"
         assert hass.states.get("sensor.energy_locals_123_cost").state == "12.35"
+        assert (
+            hass.states.get("sensor.energy_locals_123_cost_last_30_days").state
+            == "unknown"
+        )
         assert hass.states.get("sensor.energy_locals_123_last_synced").state == (
             synced.isoformat()
         )

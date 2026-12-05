@@ -281,10 +281,33 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             for row in rows
         )
 
+    async def _async_cost_last_30_days(self, statistic_id):
+        """Sum cost over the 30 days ending with the latest imported day.
+
+        Return None unless every hour in the window is recorded.
+        """
+        await get_instance(self.hass).async_block_till_done()
+        total, last_start = await self.async_get_statistic_total(statistic_id)
+        if total is None:
+            return None
+        last_day = datetime.datetime.fromtimestamp(last_start, TZ_SYDNEY).date()
+        first_day = last_day - datetime.timedelta(days=29)
+        end_day = last_day + datetime.timedelta(days=1)
+        if (
+            await self._async_first_missing_day((statistic_id,), first_day, end_day)
+            != end_day
+        ):
+            return None
+        (baseline,) = await self._async_rewrite_baselines(
+            (statistic_id,),
+            datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY),
+        )
+        return total - baseline
+
     async def _async_update_data(self):
         entry = self.config_entry
         try:
-            return await self._perform_sync(
+            result = await self._perform_sync(
                 force_rebuild=asyncio.current_task() in self._rebuild_tasks
             )
         except _IncompleteRebuild:
@@ -298,6 +321,10 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_placeholders={"entry_title": entry.title},
             )
             raise
+        result["cost_last_30_days"] = await self._async_cost_last_30_days(
+            statistic_ids(entry.data[CONF_ACCOUNT])[1]
+        )
+        return result
 
     async def _async_confirm_rebuild(self, statistic_ids, series):
         """Confirm that Recorder saved both rebuilt series."""

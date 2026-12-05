@@ -145,6 +145,10 @@ async def test_setup_and_unload(hass):
             "custom_components.energy_locals.EnergyLocalsCoordinator._perform_sync",
             new=perform_sync,
         ),
+        patch(
+            "custom_components.energy_locals.EnergyLocalsCoordinator._async_cost_last_30_days",
+            new=AsyncMock(return_value=None),
+        ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
