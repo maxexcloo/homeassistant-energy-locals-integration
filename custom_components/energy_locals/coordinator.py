@@ -191,8 +191,8 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_placeholders={"statistic_id": ", ".join(statistic_ids)},
             ) from err
 
-    async def _async_rewrite_baselines(self, statistic_ids, start):
-        """Read the cumulative sums immediately before the recent rewrite window."""
+    async def _async_sums_before(self, statistic_ids, start):
+        """Read each series' cumulative sum immediately before `start`."""
         stats = await self._async_read_hourly_statistics(
             statistic_ids, start, None, {"sum", "change"}
         )
@@ -298,7 +298,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             != end_day
         ):
             return None
-        (baseline,) = await self._async_rewrite_baselines(
+        (baseline,) = await self._async_sums_before(
             (statistic_id,),
             datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY),
         )
@@ -408,7 +408,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             if curr <= last_day_syd:
                 # Rows are keyed by hour, so the refetched days replace their rows.
                 since = datetime.datetime.combine(curr, datetime.time(), TZ_SYDNEY)
-                g_kwh, g_cost = await self._async_rewrite_baselines((id_e, id_c), since)
+                g_kwh, g_cost = await self._async_sums_before((id_e, id_c), since)
         else:
             curr = start_date
 
