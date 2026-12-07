@@ -18,5 +18,3 @@
 - Keep config entry data and entity unique IDs stable unless the corresponding
   config entry or entity registry migration is included. Preserve existing entity
   names and user customisations when changing naming.
-- Declare runtime requirements only in `manifest.json`; the test task installs them
-  from there.
