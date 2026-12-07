@@ -1,8 +1,8 @@
 """Button platform for the Energy Locals integration."""
 
 from homeassistant.components.button import ButtonEntity
+from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import EntityCategory
 
 from .const import DOMAIN
 from .coordinator import EnergyLocalsConfigEntry
