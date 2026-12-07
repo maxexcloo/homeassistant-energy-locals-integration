@@ -11,6 +11,8 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import EnergyLocalsConfigEntry
 from .entity import EnergyLocalsEntity
@@ -68,7 +70,12 @@ SENSORS = (
 )
 
 
-async def async_setup_entry(hass, entry: EnergyLocalsConfigEntry, async_add_entities):
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: EnergyLocalsConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up Energy Locals sensor entities."""
     async_add_entities(
         EnergyLocalsSensor(entry.runtime_data, description) for description in SENSORS
     )
@@ -86,6 +93,7 @@ class EnergyLocalsSensor(EnergyLocalsEntity, SensorEntity):
 
     @property
     def native_value(self):
+        """Return the value from the latest sync."""
         if not self.coordinator.data:
             return None
 
