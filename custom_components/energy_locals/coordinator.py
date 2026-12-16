@@ -366,9 +366,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         current_tariff = tariff_for_date(tariffs, today_syd)
         price_kwh = current_tariff[CONF_PRICE_USAGE_DOLLARS]
         last_day_syd = (
-            datetime.datetime.fromtimestamp(last_ts_e, tz=datetime.UTC)
-            .astimezone(TZ_SYDNEY)
-            .date()
+            datetime.datetime.fromtimestamp(last_ts_e, TZ_SYDNEY).date()
             if last_ts_e
             else None
         )
