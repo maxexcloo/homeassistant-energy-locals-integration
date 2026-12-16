@@ -24,9 +24,7 @@ Copy the `custom_components/energy_locals/` folder into your Home Assistant
 ## Configuration
 
 Go to **Settings → Devices & Services → Add Integration** and search for
-**Energy Locals**. To find your Utility Account ID, log in at
-[urban.energylocals.com.au](https://urban.energylocals.com.au/), open DevTools →
-Network and look for a request to `/utility-accounts/{id}/usage-chart`.
+**Energy Locals**. The setup form explains where to find your Utility Account ID.
 
 ## Changing Prices & Accounts
 
