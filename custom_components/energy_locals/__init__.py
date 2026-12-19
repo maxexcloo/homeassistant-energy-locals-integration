@@ -6,7 +6,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import EnergyLocalsAPI, EnergyLocalsAPIError, EnergyLocalsAuthError
@@ -16,7 +15,6 @@ from .const import (
     CONF_PRICE_USAGE_DOLLARS,
     CONF_START_DATE,
     CONF_TARIFFS,
-    DATA_RETRY_DEADLINES,
     DOMAIN,
     PLATFORMS,
 )
@@ -59,7 +57,6 @@ async def async_setup_entry(
         entry.data[CONF_USERNAME],
         entry.data[CONF_PASSWORD],
         entry.data[CONF_ACCOUNT],
-        retry_deadlines=hass.data.setdefault(DATA_RETRY_DEADLINES, {}),
     )
     try:
         await api.login()
@@ -89,10 +86,3 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-
-async def async_remove_entry(
-    hass: HomeAssistant, entry: EnergyLocalsConfigEntry
-) -> None:
-    """Remove the repair notice when its config entry is deleted."""
-    ir.async_delete_issue(hass, DOMAIN, entry.entry_id)

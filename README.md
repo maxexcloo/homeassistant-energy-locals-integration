@@ -6,19 +6,12 @@ long-term statistics for the Energy Dashboard.
 
 ## Installation
 
-Requires Home Assistant 2026.12.2 or newer.
+Install via HACS by adding
+`https://github.com/maxexcloo/homeassistant-energy-locals-integration` as a
+custom integration repository, installing **Energy Locals**, and restarting
+Home Assistant.
 
-### HACS (Recommended)
-
-1. Open HACS in Home Assistant
-2. Go to **Integrations** → **⋮** → **Custom repositories**
-3. Add `https://github.com/maxexcloo/homeassistant-energy-locals-integration` with category **Integration**
-4. Search for **Energy Locals** and install
-5. Restart Home Assistant
-
-### Manual
-
-Copy the `custom_components/energy_locals/` folder into your Home Assistant
+Or copy `custom_components/energy_locals/` into your Home Assistant
 `config/custom_components/` directory and restart.
 
 ## Configuration

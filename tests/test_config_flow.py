@@ -164,7 +164,7 @@ async def test_account_validation(hass, step, failure, error):
             expected = ("replacement@example.com", "replacement-password", "123")
         await hass.async_block_till_done()
 
-    factory.assert_called_once_with(ANY, *expected, retry_deadlines=ANY)
+    factory.assert_called_once_with(ANY, *expected)
     api.get_data.assert_called_once_with(yesterday)
     if error:
         assert result["type"] == "form"
