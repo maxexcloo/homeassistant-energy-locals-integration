@@ -97,9 +97,20 @@ def _is_day_complete(starts: list[datetime.datetime], day: datetime.date) -> boo
     return len(starts) == len(expected) and set(starts) == expected
 
 
+def _sydney_midnight(day: datetime.date) -> datetime.datetime:
+    return datetime.datetime.combine(day, datetime.time(), TZ_SYDNEY)
+
+
 def _hour_start(start):
     """Use standard time when a wall-clock hour repeats."""
     return start.replace(minute=0, tzinfo=TZ_SYDNEY, fold=1).astimezone(datetime.UTC)
+
+
+def _hourly_usage(intervals):
+    buckets = defaultdict(float)
+    for point, start in intervals:
+        buckets[_hour_start(start)] += _extract_value(point)
+    return buckets
 
 
 def _result(price_kwh, total_cost, total_kwh):
@@ -212,10 +223,11 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_first_missing_day(self, statistic_ids, first_day, end_day):
         """Return the first day before `end_day` with missing hours in either series."""
-        start = datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY)
-        end = datetime.datetime.combine(end_day, datetime.time(), TZ_SYDNEY)
         stats = await self._async_read_hourly_statistics(
-            statistic_ids, start, end, {"sum"}
+            statistic_ids,
+            _sydney_midnight(first_day),
+            _sydney_midnight(end_day),
+            {"sum"},
         )
         recorded = set.intersection(
             *(
@@ -299,8 +311,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         ):
             return None
         (baseline,) = await self._async_sums_before(
-            (statistic_id,),
-            datetime.datetime.combine(first_day, datetime.time(), TZ_SYDNEY),
+            (statistic_id,), _sydney_midnight(first_day)
         )
         return total - baseline
 
@@ -353,26 +364,25 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         pending_rebuild = entry.options.get(CONF_REBUILD_PENDING, False)
 
         account_id = conf[CONF_ACCOUNT]
-        id_e, id_c = statistic_ids(account_id)
+        usage_id, cost_id = statistic_ids(account_id)
 
-        db_kwh, last_ts_e = await self.async_get_statistic_total(id_e)
-        db_cost, last_ts_c = await self.async_get_statistic_total(id_c)
+        db_kwh, last_usage_ts = await self.async_get_statistic_total(usage_id)
+        db_cost, last_cost_ts = await self.async_get_statistic_total(cost_id)
 
-        g_kwh = db_kwh if db_kwh is not None else 0.0
-        g_cost = db_cost if db_cost is not None else 0.0
+        total_kwh = db_kwh if db_kwh is not None else 0.0
+        total_cost = db_cost if db_cost is not None else 0.0
 
-        today_syd = datetime.datetime.now(TZ_SYDNEY).date()
-        today_start = datetime.datetime.combine(today_syd, datetime.time(), TZ_SYDNEY)
-        current_tariff = tariff_for_date(tariffs, today_syd)
-        price_kwh = current_tariff[CONF_PRICE_USAGE_DOLLARS]
-        last_day_syd = (
-            datetime.datetime.fromtimestamp(last_ts_e, TZ_SYDNEY).date()
-            if last_ts_e
+        today = datetime.datetime.now(TZ_SYDNEY).date()
+        today_start = _sydney_midnight(today)
+        price_kwh = tariff_for_date(tariffs, today)[CONF_PRICE_USAGE_DOLLARS]
+        last_day = (
+            datetime.datetime.fromtimestamp(last_usage_ts, TZ_SYDNEY).date()
+            if last_usage_ts
             else None
         )
-        series_out_of_sync = last_ts_e != last_ts_c
+        series_out_of_sync = last_usage_ts != last_cost_ts
         latest_ts = max(
-            (ts for ts in (last_ts_e, last_ts_c) if ts is not None), default=None
+            (ts for ts in (last_usage_ts, last_cost_ts) if ts is not None), default=None
         )
         has_future_rows = latest_ts is not None and latest_ts >= today_start.timestamp()
         is_rebuilding = (
@@ -385,106 +395,103 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             )
 
         if is_rebuilding:
-            curr = start_date
-            g_kwh = 0.0
-            g_cost = 0.0
-        elif last_day_syd:
-            curr = max(
+            day = start_date
+            total_kwh = 0.0
+            total_cost = 0.0
+        elif last_day:
+            day = max(
                 start_date,
                 min(
-                    last_day_syd + datetime.timedelta(days=1),
-                    today_syd - datetime.timedelta(days=_DATA_GRACE_DAYS),
+                    last_day + datetime.timedelta(days=1),
+                    today - datetime.timedelta(days=_DATA_GRACE_DAYS),
                 ),
             )
             recovery_start = max(
-                start_date, today_syd - datetime.timedelta(days=_GAP_RECOVERY_DAYS)
+                start_date, today - datetime.timedelta(days=_GAP_RECOVERY_DAYS)
             )
-            if recovery_start < curr:
-                curr = await self._async_first_missing_day(
-                    (id_e, id_c), recovery_start, curr
+            if recovery_start < day:
+                day = await self._async_first_missing_day(
+                    (usage_id, cost_id), recovery_start, day
                 )
-            if curr <= last_day_syd:
+            if day <= last_day:
                 # Rows are keyed by hour, so the refetched days replace their rows.
-                since = datetime.datetime.combine(curr, datetime.time(), TZ_SYDNEY)
-                g_kwh, g_cost = await self._async_sums_before((id_e, id_c), since)
+                total_kwh, total_cost = await self._async_sums_before(
+                    (usage_id, cost_id), _sydney_midnight(day)
+                )
         else:
-            curr = start_date
+            day = start_date
 
-        if curr >= today_syd:
+        if day >= today:
             if is_rebuilding:
                 raise _IncompleteRebuild(
                     translation_domain=DOMAIN, translation_key="replacement_unavailable"
                 )
-            if last_ts_e is None:
+            if last_usage_ts is None:
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="no_valid_history"
                 )
-            return _result(price_kwh, g_cost, g_kwh)
+            return _result(price_kwh, total_cost, total_kwh)
 
-        _LOGGER.info("Syncing Energy Locals statistics from %s", curr)
+        _LOGGER.info("Syncing Energy Locals statistics from %s", day)
 
-        st_e_all = []
-        st_c_all = []
+        usage_stats = []
+        cost_stats = []
         replacement_start = (
             datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
             if is_rebuilding
             else None
         )
 
-        while curr < today_syd:
-            intervals = _interval_starts(await self._async_fetch_day(curr))
-            if not _is_day_complete([start for _point, start in intervals], curr):
+        while day < today:
+            intervals = _interval_starts(await self._async_fetch_day(day))
+            if not _is_day_complete([start for _point, start in intervals], day):
                 if is_rebuilding:
                     raise _IncompleteRebuild(
                         translation_domain=DOMAIN,
                         translation_key="replacement_incomplete_day",
-                        translation_placeholders={"date": curr.isoformat()},
+                        translation_placeholders={"date": day.isoformat()},
                     )
-                if (today_syd - curr).days <= _DATA_GRACE_DAYS:
-                    _LOGGER.debug("Day %s is not complete yet, stopping sync", curr)
+                if (today - day).days <= _DATA_GRACE_DAYS:
+                    _LOGGER.debug("Day %s is not complete yet, stopping sync", day)
                     # Rewriting only the earlier refetched days would leave later
                     # rows with stale sums, so keep everything until the next sync.
-                    if last_day_syd and curr <= last_day_syd:
+                    if last_day and day <= last_day:
                         return _result(price_kwh, db_cost, db_kwh)
                     break
-                _LOGGER.debug("Skipping incomplete historical day %s", curr)
-                if last_day_syd and curr <= last_day_syd and replacement_start is None:
-                    replacement_start = datetime.datetime.combine(
-                        curr, datetime.time(), TZ_SYDNEY
-                    )
-                curr += datetime.timedelta(days=1)
+                _LOGGER.debug("Skipping incomplete historical day %s", day)
+                if last_day and day <= last_day and replacement_start is None:
+                    replacement_start = _sydney_midnight(day)
+                day += datetime.timedelta(days=1)
                 continue
 
-            buckets = defaultdict(float)
-            day_tariff = tariff_for_date(tariffs, curr)
+            try:
+                buckets = _hourly_usage(intervals)
+            except (KeyError, TypeError, ValueError) as err:
+                failure = _IncompleteRebuild if is_rebuilding else UpdateFailed
+                raise failure(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_interval",
+                    translation_placeholders={"date": day.isoformat()},
+                ) from err
 
-            for p, start in intervals:
-                t_utc = _hour_start(start)
-                try:
-                    buckets[t_utc] += _extract_value(p)
-                except (KeyError, TypeError, ValueError) as err:
-                    failure = _IncompleteRebuild if is_rebuilding else UpdateFailed
-                    raise failure(
-                        translation_domain=DOMAIN,
-                        translation_key="invalid_interval",
-                        translation_placeholders={"date": curr.isoformat()},
-                    ) from err
-
+            day_tariff = tariff_for_date(tariffs, day)
             # The daily supply charge is added to the day's first hour.
-            g_cost += day_tariff[CONF_PRICE_SUPPLY_DOLLARS]
-            for t in sorted(buckets):
-                g_kwh += buckets[t]
-                g_cost += buckets[t] * day_tariff[CONF_PRICE_USAGE_DOLLARS]
-                st_e_all.append(
-                    StatisticData(start=t, state=round(g_kwh, 3), sum=round(g_kwh, 3))
+            total_cost += day_tariff[CONF_PRICE_SUPPLY_DOLLARS]
+            for hour in sorted(buckets):
+                total_kwh += buckets[hour]
+                total_cost += buckets[hour] * day_tariff[CONF_PRICE_USAGE_DOLLARS]
+                rounded_kwh = round(total_kwh, 3)
+                rounded_cost = round(total_cost, 3)
+                usage_stats.append(
+                    StatisticData(start=hour, state=rounded_kwh, sum=rounded_kwh)
                 )
-                st_c_all.append(
-                    StatisticData(start=t, state=round(g_cost, 3), sum=round(g_cost, 3))
+                cost_stats.append(
+                    StatisticData(start=hour, state=rounded_cost, sum=rounded_cost)
                 )
 
-            curr += datetime.timedelta(days=1)
+            day += datetime.timedelta(days=1)
 
-        if not st_e_all and last_ts_e is None:
+        if not usage_stats and last_usage_ts is None:
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="no_valid_history"
             )
@@ -492,7 +499,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         if (
             replacement_start is not None
             and not await self._async_covers_recorded_hours(
-                (id_e, id_c), st_e_all, replacement_start, today_start
+                (usage_id, cost_id), usage_stats, replacement_start, today_start
             )
         ):
             failure = _IncompleteRebuild if is_rebuilding else UpdateFailed
@@ -502,39 +509,41 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
         if has_future_rows:
             _LOGGER.warning(
-                "Removing future Energy Locals statistics: %s", [id_e, id_c]
+                "Removing future Energy Locals statistics: %s", [usage_id, cost_id]
             )
             get_instance(self.hass).async_clear_statistics(
-                [id_e, id_c],
+                [usage_id, cost_id],
                 start_time=today_start,
                 end_time=datetime.datetime.fromtimestamp(latest_ts, datetime.UTC)
                 + datetime.timedelta(hours=1),
             )
 
-        if st_e_all:
+        if usage_stats:
             async_add_external_statistics(
                 self.hass,
                 _statistic_metadata(
                     name=f"{NAME} Usage ({account_id})",
-                    statistic_id=id_e,
+                    statistic_id=usage_id,
                     unit="kWh",
                     unit_class="energy",
                 ),
-                st_e_all,
+                usage_stats,
             )
             async_add_external_statistics(
                 self.hass,
                 _statistic_metadata(
                     name=f"{NAME} Cost ({account_id})",
-                    statistic_id=id_c,
+                    statistic_id=cost_id,
                     unit="AUD",
                     unit_class=None,
                 ),
-                st_c_all,
+                cost_stats,
             )
 
         if is_rebuilding:
-            await self._async_confirm_rebuild((id_e, id_c), (st_e_all, st_c_all))
+            await self._async_confirm_rebuild(
+                (usage_id, cost_id), (usage_stats, cost_stats)
+            )
         if is_rebuilding and entry.data[CONF_START_DATE] == conf[CONF_START_DATE]:
             if pending_rebuild:
                 options = dict(entry.options)
@@ -542,4 +551,4 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 self.hass.config_entries.async_update_entry(entry, options=options)
             ir.async_delete_issue(self.hass, DOMAIN, entry.entry_id)
 
-        return _result(price_kwh, g_cost, g_kwh)
+        return _result(price_kwh, total_cost, total_kwh)

@@ -146,12 +146,9 @@ class EnergyLocalsAPI:
             return []
 
         dataset = data["datasets"][0]
-        if not isinstance(dataset, dict) or "data" not in dataset:
-            raise EnergyLocalsAPIError("Energy Locals returned invalid dataset data")
-        usage_data = dataset["data"]
-        if not isinstance(usage_data, list):
+        if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), list):
             raise EnergyLocalsAPIError("Energy Locals returned invalid interval data")
-        return usage_data
+        return dataset["data"]
 
     async def _fetch_usage(self, url, payload):
         """Post a usage request, logging in again once if the token expired."""
