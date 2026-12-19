@@ -31,7 +31,6 @@ async def api(hass, aioclient_mock):
         "user@example.com",
         "secret",
         "123",
-        retry_deadlines={},
     )
     api._token = "token"
     return api
@@ -73,31 +72,6 @@ async def test_usage_rate_limit_reports_retry_after(
     with pytest.raises(EnergyLocalsRateLimitError) as raised:
         await api.get_data(DAY)
     assert raised.value.retry_after == retry_after
-
-
-async def test_login_cooldown_survives_client_replacement(hass, aioclient_mock):
-    session = async_get_clientsession(hass)
-    retry_deadlines = {}
-    api = EnergyLocalsAPI(
-        session, "user@example.com", "secret", "123", retry_deadlines=retry_deadlines
-    )
-    aioclient_mock.post(DATA_URL, status=401)
-    aioclient_mock.post(LOGIN_URL, status=429, headers={"Retry-After": "120"})
-    api._token = "expired"
-
-    with pytest.raises(EnergyLocalsRateLimitError) as limited:
-        await api.get_data(DAY)
-
-    assert limited.value.retry_after == 120
-
-    replacement = EnergyLocalsAPI(
-        session, "user@example.com", "secret", "123", retry_deadlines=retry_deadlines
-    )
-    with pytest.raises(EnergyLocalsRateLimitError) as suppressed:
-        await replacement.login()
-
-    assert 0 < suppressed.value.retry_after <= 120
-    assert aioclient_mock.call_count == 2
 
 
 async def test_usage_transport_failure_is_not_empty_data(api, aioclient_mock):

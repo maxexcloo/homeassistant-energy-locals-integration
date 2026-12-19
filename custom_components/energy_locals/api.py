@@ -3,9 +3,7 @@
 import datetime
 import logging
 import math
-from contextlib import asynccontextmanager
 from email.utils import parsedate_to_datetime
-from time import monotonic
 
 import aiohttp
 
@@ -59,12 +57,11 @@ def _retry_after(resp):
 class EnergyLocalsAPI:
     """Client for the Energy Locals MyAccount API."""
 
-    def __init__(self, session, username, password, account_id, *, retry_deadlines):
+    def __init__(self, session, username, password, account_id):
         self._session = session
         self._username = username
         self._password = password
         self._account_id = account_id
-        self._retry_deadlines = retry_deadlines
         self._token = None
 
     def _get_headers(self):
@@ -78,32 +75,18 @@ class EnergyLocalsAPI:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    @asynccontextmanager
-    async def _post(self, url, payload):
-        if (deadline := self._retry_deadlines.get(self._account_id)) is not None:
-            delay = deadline - monotonic()
-            if delay > 0:
-                raise EnergyLocalsRateLimitError(delay)
-            del self._retry_deadlines[self._account_id]
-
-        async with self._session.post(
+    def _post(self, url, payload):
+        return self._session.post(
             url, json=payload, headers=self._get_headers(), timeout=_TIMEOUT
-        ) as response:
-            if response.status == 429:
-                delay = _retry_after(response)
-                if delay:
-                    deadline = monotonic() + delay
-                    self._retry_deadlines[self._account_id] = max(
-                        deadline, self._retry_deadlines.get(self._account_id, deadline)
-                    )
-                raise EnergyLocalsRateLimitError(delay)
-            yield response
+        )
 
     async def login(self):
         """Authenticate and store the token."""
         payload = {"password": self._password, "username": self._username}
         try:
             async with self._post(LOGIN_URL, payload) as resp:
+                if resp.status == 429:
+                    raise EnergyLocalsRateLimitError(_retry_after(resp))
                 if resp.status in _AUTH_STATUSES:
                     raise EnergyLocalsAuthError("Invalid Energy Locals credentials")
                 resp.raise_for_status()
@@ -167,6 +150,8 @@ class EnergyLocalsAPI:
 
     @staticmethod
     async def _usage_json(resp):
+        if resp.status == 429:
+            raise EnergyLocalsRateLimitError(_retry_after(resp))
         if resp.status == 403:
             raise EnergyLocalsAccountError(
                 "Energy Locals denied access to the utility account"

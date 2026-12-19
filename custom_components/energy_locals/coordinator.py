@@ -20,7 +20,6 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -35,7 +34,6 @@ from .const import (
     CONF_ACCOUNT,
     CONF_PRICE_SUPPLY_DOLLARS,
     CONF_PRICE_USAGE_DOLLARS,
-    CONF_REBUILD_PENDING,
     CONF_START_DATE,
     CONF_TARIFFS,
     DOMAIN,
@@ -59,10 +57,6 @@ _RETRY_DELAY = 2
 
 
 type EnergyLocalsConfigEntry = ConfigEntry[EnergyLocalsCoordinator]
-
-
-class _IncompleteRebuild(UpdateFailed):
-    """A rebuild stopped before replacing statistics."""
 
 
 def _interval_starts(usage_data: list) -> list[tuple[dict, datetime.datetime]]:
@@ -316,52 +310,19 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         return total - baseline
 
     async def _async_update_data(self):
-        entry = self.config_entry
-        try:
-            result = await self._perform_sync(
-                force_rebuild=asyncio.current_task() in self._rebuild_tasks
-            )
-        except _IncompleteRebuild:
-            ir.async_create_issue(
-                self.hass,
-                DOMAIN,
-                entry.entry_id,
-                is_fixable=False,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key="rebuild_incomplete",
-                translation_placeholders={"entry_title": entry.title},
-            )
-            raise
+        result = await self._perform_sync(
+            force_rebuild=asyncio.current_task() in self._rebuild_tasks
+        )
         result["cost_last_30_days"] = await self._async_cost_last_30_days(
-            statistic_ids(entry.data[CONF_ACCOUNT])[1]
+            statistic_ids(self.config_entry.data[CONF_ACCOUNT])[1]
         )
         return result
-
-    async def _async_confirm_rebuild(self, statistic_ids, series):
-        """Confirm that Recorder saved both rebuilt series."""
-        await get_instance(self.hass).async_block_till_done()
-        stats = await self._async_read_hourly_statistics(
-            statistic_ids,
-            series[0][0]["start"],
-            None,
-            {"sum"},
-        )
-        for statistic_id, rows in zip(statistic_ids, series, strict=True):
-            expected = {row["start"].timestamp(): row["sum"] for row in rows}
-            saved = {
-                row["start"]: row.get("sum") for row in stats.get(statistic_id, [])
-            }
-            if saved != expected:
-                raise UpdateFailed(
-                    translation_domain=DOMAIN, translation_key="rebuild_failed"
-                )
 
     async def _perform_sync(self, *, force_rebuild=False):
         entry = self.config_entry
         conf = entry.data
         start_date = datetime.date.fromisoformat(conf[CONF_START_DATE])
         tariffs = entry.options[CONF_TARIFFS]
-        pending_rebuild = entry.options.get(CONF_REBUILD_PENDING, False)
 
         account_id = conf[CONF_ACCOUNT]
         usage_id, cost_id = statistic_ids(account_id)
@@ -377,24 +338,11 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         price_kwh = tariff_for_date(tariffs, today)[CONF_PRICE_USAGE_DOLLARS]
         last_day = (
             datetime.datetime.fromtimestamp(last_usage_ts, TZ_SYDNEY).date()
-            if last_usage_ts
+            if last_usage_ts and last_cost_ts
             else None
         )
-        series_out_of_sync = last_usage_ts != last_cost_ts
-        latest_ts = max(
-            (ts for ts in (last_usage_ts, last_cost_ts) if ts is not None), default=None
-        )
-        has_future_rows = latest_ts is not None and latest_ts >= today_start.timestamp()
-        is_rebuilding = (
-            force_rebuild or pending_rebuild or series_out_of_sync or has_future_rows
-        )
 
-        if series_out_of_sync:
-            _LOGGER.warning(
-                "Energy Locals usage and cost statistics are out of sync; staging a rebuild"
-            )
-
-        if is_rebuilding:
+        if force_rebuild:
             day = start_date
             total_kwh = 0.0
             total_cost = 0.0
@@ -422,8 +370,8 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             day = start_date
 
         if day >= today:
-            if is_rebuilding:
-                raise _IncompleteRebuild(
+            if force_rebuild:
+                raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="replacement_unavailable"
                 )
             if last_usage_ts is None:
@@ -438,15 +386,15 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         cost_stats = []
         replacement_start = (
             datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
-            if is_rebuilding
+            if force_rebuild
             else None
         )
 
         while day < today:
             intervals = _interval_starts(await self._async_fetch_day(day))
             if not _is_day_complete([start for _point, start in intervals], day):
-                if is_rebuilding:
-                    raise _IncompleteRebuild(
+                if force_rebuild:
+                    raise UpdateFailed(
                         translation_domain=DOMAIN,
                         translation_key="replacement_incomplete_day",
                         translation_placeholders={"date": day.isoformat()},
@@ -467,8 +415,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             try:
                 buckets = _hourly_usage(intervals)
             except (KeyError, TypeError, ValueError) as err:
-                failure = _IncompleteRebuild if is_rebuilding else UpdateFailed
-                raise failure(
+                raise UpdateFailed(
                     translation_domain=DOMAIN,
                     translation_key="invalid_interval",
                     translation_placeholders={"date": day.isoformat()},
@@ -502,20 +449,8 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 (usage_id, cost_id), usage_stats, replacement_start, today_start
             )
         ):
-            failure = _IncompleteRebuild if is_rebuilding else UpdateFailed
-            raise failure(
+            raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="replacement_incomplete"
-            )
-
-        if has_future_rows:
-            _LOGGER.warning(
-                "Removing future Energy Locals statistics: %s", [usage_id, cost_id]
-            )
-            get_instance(self.hass).async_clear_statistics(
-                [usage_id, cost_id],
-                start_time=today_start,
-                end_time=datetime.datetime.fromtimestamp(latest_ts, datetime.UTC)
-                + datetime.timedelta(hours=1),
             )
 
         if usage_stats:
@@ -539,16 +474,5 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 ),
                 cost_stats,
             )
-
-        if is_rebuilding:
-            await self._async_confirm_rebuild(
-                (usage_id, cost_id), (usage_stats, cost_stats)
-            )
-        if is_rebuilding and entry.data[CONF_START_DATE] == conf[CONF_START_DATE]:
-            if pending_rebuild:
-                options = dict(entry.options)
-                options.pop(CONF_REBUILD_PENDING, None)
-                self.hass.config_entries.async_update_entry(entry, options=options)
-            ir.async_delete_issue(self.hass, DOMAIN, entry.entry_id)
 
         return _result(price_kwh, total_cost, total_kwh)
