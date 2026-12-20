@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import EnergyLocalsAPI, EnergyLocalsAPIError, EnergyLocalsAuthError
@@ -18,7 +19,11 @@ from .const import (
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import EnergyLocalsConfigEntry, EnergyLocalsCoordinator
+from .coordinator import (
+    EnergyLocalsConfigEntry,
+    EnergyLocalsCoordinator,
+    rebuild_issue_id,
+)
 from .tariffs import upsert_tariff
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,3 +91,8 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the entry's rebuild issue."""
+    ir.async_delete_issue(hass, DOMAIN, rebuild_issue_id(entry))

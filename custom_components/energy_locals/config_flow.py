@@ -29,6 +29,7 @@ from .const import (
     TZ_SYDNEY,
     entry_title,
 )
+from .coordinator import async_create_rebuild_issue
 from .tariffs import TARIFF_EFFECTIVE_FROM, tariff_for_date, upsert_tariff
 
 
@@ -187,6 +188,8 @@ class EnergyLocalsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         entry.runtime_data.async_force_sync(),
                         f"{DOMAIN} statistics rebuild",
                     )
+                elif changed:
+                    async_create_rebuild_issue(self.hass, entry)
                 return result
 
         data = user_input or entry.data

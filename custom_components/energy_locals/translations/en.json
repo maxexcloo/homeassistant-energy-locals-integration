@@ -118,6 +118,12 @@
       "message": "Unable to read statistic {statistic_id}."
     }
   },
+  "issues": {
+    "rebuild_failed": {
+      "title": "Energy Locals Statistics Rebuild Failed",
+      "description": "Energy Locals could not rebuild statistics for {title} from {start_date}, so the existing statistics were kept and earlier history may be missing. Check the Home Assistant logs, then press Rebuild Statistics on the Energy Locals device. This issue clears once a rebuild succeeds."
+    }
+  },
   "options": {
     "error": {
       "invalid_price": "Prices must be finite numbers of zero or more."

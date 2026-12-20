@@ -11,6 +11,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
@@ -481,6 +482,21 @@ class TestRecorderRebuilds:
         assert rows[self.statistic_ids[0]][-1]["sum"] == 72.0
         assert rows[self.statistic_ids[1]][24]["sum"] == pytest.approx(25.299)
 
+    @pytest.mark.parametrize("missing", [0, 1])
+    async def test_missing_series_restarts_both_totals(self, missing):
+        """A missing series must not keep the other's existing total as a baseline."""
+        days = [self.first_day, self.day]
+        await self._seed_statistics(*([[], days] if missing == 0 else [days, []]))
+        self.api.get_data.side_effect = lambda day: _usage_data(day, total=1.0)
+
+        result = await self.coordinator._perform_sync()
+
+        rows = await self._read_statistics()
+        assert rows[self.statistic_ids[0]][-1]["sum"] == pytest.approx(2.0)
+        assert rows[self.statistic_ids[1]][-1]["sum"] == pytest.approx(2.598)
+        assert result["total_kwh"] == pytest.approx(2.0)
+        assert result["total_cost"] == pytest.approx(2.598)
+
     @pytest.mark.parametrize("gap", [False, True])
     async def test_cost_last_30_days_needs_every_hour_in_the_window(self, gap):
         """Cost covers the 30 days ending with the latest imported day."""
@@ -543,9 +559,17 @@ class TestRecorderRebuilds:
             await rebuild
 
         assert await self._read_statistics() == before
+        issue_id = f"rebuild_failed_{self.entry.entry_id}"
+        issues = ir.async_get(self.hass)
+        assert issues.async_get_issue(DOMAIN, issue_id)
 
         await self.coordinator.async_refresh()
         assert self.coordinator.last_update_success
+
+        self.api.get_data.side_effect = _usage_data
+        await self.coordinator.async_force_sync()
+        assert self.coordinator.last_update_success
+        assert not issues.async_get_issue(DOMAIN, issue_id)
 
     @pytest.mark.parametrize("missing", ["day", "interval"])
     async def test_rebuild_preserves_history_when_an_older_day_has_gaps(self, missing):
