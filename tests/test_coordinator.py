@@ -11,6 +11,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
@@ -558,9 +559,17 @@ class TestRecorderRebuilds:
             await rebuild
 
         assert await self._read_statistics() == before
+        issue_id = f"rebuild_failed_{self.entry.entry_id}"
+        issues = ir.async_get(self.hass)
+        assert issues.async_get_issue(DOMAIN, issue_id)
 
         await self.coordinator.async_refresh()
         assert self.coordinator.last_update_success
+
+        self.api.get_data.side_effect = _usage_data
+        await self.coordinator.async_force_sync()
+        assert self.coordinator.last_update_success
+        assert not issues.async_get_issue(DOMAIN, issue_id)
 
     @pytest.mark.parametrize("missing", ["day", "interval"])
     async def test_rebuild_preserves_history_when_an_older_day_has_gaps(self, missing):

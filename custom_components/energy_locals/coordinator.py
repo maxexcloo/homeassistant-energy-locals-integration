@@ -20,6 +20,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -121,6 +122,26 @@ def statistic_ids(account_id):
     return f"{statistic_base}_usage", f"{statistic_base}_cost"
 
 
+def rebuild_issue_id(entry):
+    return f"rebuild_failed_{entry.entry_id}"
+
+
+def async_create_rebuild_issue(hass, entry):
+    """Report that statistics may be missing until a rebuild succeeds."""
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        rebuild_issue_id(entry),
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="rebuild_failed",
+        translation_placeholders={
+            "start_date": entry.data[CONF_START_DATE],
+            "title": entry.title,
+        },
+    )
+
+
 def _statistic_metadata(
     *, name: str, statistic_id: str, unit: str, unit_class: str | None
 ) -> StatisticMetaData:
@@ -159,6 +180,12 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             await self.async_refresh()
         finally:
             self._rebuild_tasks.remove(task)
+        if self.last_update_success:
+            ir.async_delete_issue(
+                self.hass, DOMAIN, rebuild_issue_id(self.config_entry)
+            )
+        else:
+            async_create_rebuild_issue(self.hass, self.config_entry)
 
     async def async_get_statistic_total(self, statistic_id):
         """Read the latest sum and start timestamp for a recorder series."""
