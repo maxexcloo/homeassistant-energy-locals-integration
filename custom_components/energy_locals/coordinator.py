@@ -342,11 +342,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             else None
         )
 
-        if force_rebuild:
-            day = start_date
-            total_kwh = 0.0
-            total_cost = 0.0
-        elif last_day:
+        if last_day and not force_rebuild:
             day = max(
                 start_date,
                 min(
@@ -367,7 +363,10 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                     (usage_id, cost_id), _sydney_midnight(day)
                 )
         else:
+            # Both series restart from the start date, even if only one is missing.
             day = start_date
+            total_kwh = 0.0
+            total_cost = 0.0
 
         if day >= today:
             if force_rebuild:

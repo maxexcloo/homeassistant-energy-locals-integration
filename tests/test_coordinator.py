@@ -481,6 +481,21 @@ class TestRecorderRebuilds:
         assert rows[self.statistic_ids[0]][-1]["sum"] == 72.0
         assert rows[self.statistic_ids[1]][24]["sum"] == pytest.approx(25.299)
 
+    @pytest.mark.parametrize("missing", [0, 1])
+    async def test_missing_series_restarts_both_totals(self, missing):
+        """A missing series must not keep the other's existing total as a baseline."""
+        days = [self.first_day, self.day]
+        await self._seed_statistics(*([[], days] if missing == 0 else [days, []]))
+        self.api.get_data.side_effect = lambda day: _usage_data(day, total=1.0)
+
+        result = await self.coordinator._perform_sync()
+
+        rows = await self._read_statistics()
+        assert rows[self.statistic_ids[0]][-1]["sum"] == pytest.approx(2.0)
+        assert rows[self.statistic_ids[1]][-1]["sum"] == pytest.approx(2.598)
+        assert result["total_kwh"] == pytest.approx(2.0)
+        assert result["total_cost"] == pytest.approx(2.598)
+
     @pytest.mark.parametrize("gap", [False, True])
     async def test_cost_last_30_days_needs_every_hour_in_the_window(self, gap):
         """Cost covers the 30 days ending with the latest imported day."""
