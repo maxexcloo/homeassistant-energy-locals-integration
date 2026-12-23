@@ -497,6 +497,23 @@ class TestRecorderRebuilds:
         assert result["total_kwh"] == pytest.approx(2.0)
         assert result["total_cost"] == pytest.approx(2.598)
 
+    async def test_missing_series_keeps_history_a_restart_cannot_replace(self, freezer):
+        """Restarting around a skipped day must not leave its rows with old totals."""
+        freezer.move_to("2026-10-21T00:00:00+00:00")
+        await self._seed_statistics([self.first_day, self.day], [])
+        before = await self._read_statistics()
+        self.api.get_data.side_effect = lambda day: (
+            [] if day == self.first_day else _usage_data(day)
+        )
+
+        with pytest.raises(
+            UpdateFailed,
+            check=lambda err: err.translation_key == "replacement_incomplete",
+        ):
+            await self.coordinator._perform_sync()
+
+        assert await self._read_statistics() == before
+
     @pytest.mark.parametrize("gap", [False, True])
     async def test_cost_last_30_days_needs_every_hour_in_the_window(self, gap):
         """Cost covers the 30 days ending with the latest imported day."""

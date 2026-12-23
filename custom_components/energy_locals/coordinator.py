@@ -412,7 +412,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         cost_stats = []
         replacement_start = (
             datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
-            if force_rebuild
+            if force_rebuild or (last_usage_ts is None) != (last_cost_ts is None)
             else None
         )
 
