@@ -4,6 +4,11 @@
       "rebuild_statistics": {
         "default": "mdi:database-refresh"
       }
+    },
+    "sensor": {
+      "usage_price": {
+        "default": "mdi:currency-usd"
+      }
     }
   }
 }

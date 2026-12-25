@@ -33,7 +33,9 @@ SENSORS = (
         translation_key="cost",
         device_class=SensorDeviceClass.MONETARY,
         native_unit_of_measurement="AUD",
-        value_fn=lambda data: round(data["total_cost"], 2),
+        value_fn=lambda data: (
+            None if data["total_cost"] is None else round(data["total_cost"], 2)
+        ),
     ),
     EnergyLocalsSensorEntityDescription(
         key="cost_last_30_days",

@@ -96,3 +96,46 @@ async def test_entities_use_documented_ids_and_report_sync_data(hass):
             blocking=True,
         )
         assert perform_sync.await_args_list[-1].kwargs == {"force_rebuild": True}
+
+
+async def test_cost_sensor_keeps_missing_total_unknown(hass):
+    """Missing total_cost stays unknown instead of failing round()."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_ACCOUNT: "123",
+            CONF_PASSWORD: "secret",
+            CONF_START_DATE: "2026-01-01",
+            CONF_USERNAME: "user@example.com",
+        },
+        options={CONF_TARIFFS: upsert_tariff([], "2026-01-01", 0.359, 0.94)},
+        unique_id="123",
+        version=3,
+    )
+    entry.add_to_hass(hass)
+    synced = datetime.datetime(2026, 10, 18, 12, tzinfo=dt_util.UTC)
+    with (
+        patch(
+            "homeassistant.components.recorder.async_setup",
+            new=AsyncMock(return_value=True),
+        ),
+        patch("custom_components.energy_locals.EnergyLocalsAPI", autospec=True),
+        patch(
+            "custom_components.energy_locals.EnergyLocalsCoordinator._perform_sync",
+            new=AsyncMock(
+                return_value={
+                    "last_synced": synced,
+                    "price": 0.359,
+                    "total_cost": None,
+                    "total_kwh": None,
+                }
+            ),
+        ),
+        patch(
+            "custom_components.energy_locals.EnergyLocalsCoordinator._async_cost_last_30_days",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.energy_locals_123_cost").state == "unknown"
