@@ -400,9 +400,14 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="replacement_unavailable"
                 )
-            if last_usage_ts is None:
+            if last_usage_ts is None or last_cost_ts is None:
                 raise UpdateFailed(
-                    translation_domain=DOMAIN, translation_key="no_valid_history"
+                    translation_domain=DOMAIN,
+                    translation_key=(
+                        "replacement_incomplete"
+                        if last_usage_ts is not None or last_cost_ts is not None
+                        else "no_valid_history"
+                    ),
                 )
             return _result(price_kwh, total_cost, total_kwh)
 

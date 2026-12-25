@@ -514,6 +514,25 @@ class TestRecorderRebuilds:
 
         assert await self._read_statistics() == before
 
+    @pytest.mark.parametrize("missing", [0, 1])
+    async def test_missing_series_fails_when_start_date_is_not_before_today(
+        self, freezer, missing
+    ):
+        """A one-sided restart with no completed days to fetch must fail instead of returning zero."""
+        freezer.move_to(f"{self.first_day.isoformat()}T00:00:00+11:00")
+        await self._seed_statistics(
+            *([[], [self.first_day]] if missing == 0 else [[self.first_day], []])
+        )
+        before = await self._read_statistics()
+
+        with pytest.raises(
+            UpdateFailed,
+            check=lambda err: err.translation_key == "replacement_incomplete",
+        ):
+            await self.coordinator._perform_sync()
+
+        assert await self._read_statistics() == before
+
     @pytest.mark.parametrize("gap", [False, True])
     async def test_cost_last_30_days_needs_every_hour_in_the_window(self, gap):
         """Cost covers the 30 days ending with the latest imported day."""
