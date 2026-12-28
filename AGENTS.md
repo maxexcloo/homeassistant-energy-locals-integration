@@ -6,5 +6,4 @@
 - Never clear or overwrite existing statistics until complete replacement
   history has been fetched and staged.
 - Keep statistic IDs (`energy_locals:account_<id>_usage`,
-  `energy_locals:account_<id>_cost`), config entry data keys, and entity unique
-  IDs stable unless migrating them.
+  `energy_locals:account_<id>_cost`) stable unless migrating them.
