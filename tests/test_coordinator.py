@@ -10,7 +10,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.setup import async_setup_component
@@ -21,6 +21,7 @@ from pytest_homeassistant.components.recorder.common import (
 
 from custom_components.energy_locals.api import (
     EnergyLocalsAPIError,
+    EnergyLocalsAuthError,
     EnergyLocalsRateLimitError,
 )
 from custom_components.energy_locals.button import EnergyLocalsRebuildButton
@@ -360,11 +361,144 @@ class TestRecorderRebuilds:
             CONF_USERNAME: "**REDACTED**",
         }
         assert diagnostics["tariffs"] == self.entry.options[CONF_TARIFFS]
-        assert diagnostics["last_sync"] == {"result": "failed", "timestamp": None}
+        assert diagnostics["last_sync"] == {
+            "result": "failed",
+            "summary": {"days_fetched": 0, "days_skipped": {}, "interval_counts": {}},
+            "timestamp": None,
+        }
         assert diagnostics["last_statistic"] == {
             "cost": "2026-10-17T12:00:00+00:00",
             "usage": "2026-10-16T12:00:00+00:00",
         }
+
+    async def test_no_valid_history_is_diagnosable(self, caplog, hass_client):
+        """The error, one warning and diagnostics explain every skipped day."""
+        days = [self.day - datetime.timedelta(days=n) for n in range(6, 1, -1)]
+        self.hass.config_entries.async_update_entry(
+            self.entry,
+            data={**self.entry.data, CONF_START_DATE: days[0].isoformat()},
+            options={CONF_TARIFFS: upsert_tariff([], days[0].isoformat(), 0.359, 0.94)},
+        )
+        malformed = _usage_data(days[1])
+        malformed[0]["dateValue"] = "not a date"
+        responses = {
+            days[0]: [],
+            days[1]: malformed,
+            days[2]: _usage_data(days[2])[::2],
+            days[3]: _usage_data(days[2]),
+            # Too recent to skip, so the sync stops here.
+            days[4]: [],
+        }
+        self.api.get_data.side_effect = responses.get
+        assert await async_setup_component(self.hass, "diagnostics", {})
+        with patch(
+            "custom_components.energy_locals.EnergyLocalsAPI", return_value=self.api
+        ):
+            assert await self.hass.config_entries.async_setup(self.entry.entry_id)
+            await self.hass.async_block_till_done(wait_background_tasks=True)
+        coordinator = self.entry.runtime_data
+        await coordinator.async_refresh()
+
+        reasons = (
+            "no_data (2), malformed_timestamps (1), unexpected_interval_count (1), "
+            "unexpected_interval_times (1)"
+        )
+        error = coordinator.last_exception
+        assert error.translation_key == "no_valid_history"
+        assert error.translation_placeholders == {
+            "days_fetched": "5",
+            "days_skipped": reasons,
+            "interval_counts": "0 (2), 48 (2), 24 (1)",
+        }
+        # A repeated sync does not warn again about the same days.
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "custom_components.energy_locals.coordinator"
+            and record.levelname == "WARNING"
+        ]
+        assert len(warnings) == 1
+        assert reasons in warnings[0]
+
+        client = await hass_client()
+        response = await client.get(
+            f"/api/diagnostics/config_entry/{self.entry.entry_id}"
+        )
+        assert (await response.json())["data"]["last_sync"] == {
+            "result": "failed",
+            "summary": {
+                "days_fetched": 5,
+                "days_skipped": {
+                    "malformed_timestamps": 1,
+                    "no_data": 2,
+                    "unexpected_interval_count": 1,
+                    "unexpected_interval_times": 1,
+                },
+                "interval_counts": {"0": 2, "24": 1, "48": 2},
+            },
+            "timestamp": None,
+        }
+
+    @pytest.mark.parametrize(
+        ("failure", "error"),
+        [
+            (EnergyLocalsAPIError("offline"), UpdateFailed),
+            (EnergyLocalsAuthError("rejected"), ConfigEntryAuthFailed),
+            (EnergyLocalsRateLimitError(retry_after=60), UpdateFailed),
+            ("invalid_interval", UpdateFailed),
+        ],
+    )
+    async def test_failed_import_keeps_completed_days(self, freezer, failure, error):
+        """A first import that fails part way resumes from the failed day."""
+        freezer.move_to("2026-10-25T00:00:00+00:00")
+        days = [self.first_day + datetime.timedelta(days=n) for n in range(9)]
+
+        def get_data(day):
+            if day != days[5]:
+                return _usage_data(day)
+            if failure == "invalid_interval":
+                return [{**point, "y": None} for point in _usage_data(day)]
+            raise failure
+
+        self.api.get_data.side_effect = get_data
+        with (
+            patch("custom_components.energy_locals.coordinator.asyncio.sleep"),
+            pytest.raises(error),
+        ):
+            await self.coordinator._perform_sync()
+
+        for rows in (await self._read_statistics()).values():
+            assert len(rows) == 5 * 24
+
+        self.api.get_data.reset_mock()
+        self.api.get_data.side_effect = _usage_data
+        result = await self.coordinator._perform_sync()
+
+        assert self.api.get_data.await_args_list[0].args == (days[5],)
+        assert result["total_kwh"] == pytest.approx(9.0)
+        after = await self._read_statistics()
+        assert after[self.statistic_ids[0]][-1]["sum"] == pytest.approx(9.0)
+        # Nine supply charges plus 9 kWh at 0.359 per kWh.
+        assert after[self.statistic_ids[1]][-1]["sum"] == pytest.approx(11.691)
+
+    @pytest.mark.parametrize("mode", ["rebuild", "missing_series", "refetch"])
+    async def test_failed_replacement_keeps_recorder_rows(self, mode):
+        """Replacing recorded rows stays all-or-nothing when a later day fails."""
+        days = [self.first_day, self.day]
+        await self._seed_statistics(days, [] if mode == "missing_series" else days)
+        before = await self._read_statistics()
+        self.api.get_data.side_effect = [
+            _usage_data(self.first_day, total=48.0),
+            EnergyLocalsRateLimitError(retry_after=60),
+        ]
+
+        with pytest.raises(
+            UpdateFailed, check=lambda err: err.translation_key == "fetch_failed"
+        ):
+            await self.coordinator._perform_sync(force_rebuild=mode == "rebuild")
+
+        assert self.api.get_data.await_count == 2
+        assert await self._read_statistics() == before
 
     async def test_later_syncs_heal_recent_days_without_duplicates(self, freezer):
         """Recent days are fetched again, so late readings replace early zeros."""

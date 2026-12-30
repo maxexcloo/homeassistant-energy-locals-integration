@@ -4,7 +4,7 @@ import asyncio
 import datetime
 import logging
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
@@ -92,6 +92,23 @@ def _is_day_complete(starts: list[datetime.datetime], day: datetime.date) -> boo
     return len(starts) == len(expected) and set(starts) == expected
 
 
+def _skip_reason(points, starts, day):
+    """Return why a day cannot be imported, or None when it is complete."""
+    if _is_day_complete(starts, day):
+        return None
+    if not points:
+        return "no_data"
+    if len(starts) < len(points):
+        return "malformed_timestamps"
+    if len(starts) != 48:
+        return "unexpected_interval_count"
+    return "unexpected_interval_times"
+
+
+def _describe_counts(counts):
+    return ", ".join(f"{key} ({days})" for key, days in counts.items()) or "none"
+
+
 def _sydney_midnight(day: datetime.date) -> datetime.datetime:
     return datetime.datetime.combine(day, datetime.time(), TZ_SYDNEY)
 
@@ -169,7 +186,9 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             update_interval=datetime.timedelta(hours=6),
         )
         self.api = api
+        self.sync_summary = None
         self._rebuild_tasks = set()
+        self._warned_days = set()
 
     async def async_force_sync(self):
         _LOGGER.info("Manual statistics rebuild requested")
@@ -336,6 +355,58 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         )
         return total - baseline
 
+    def _no_valid_history(self):
+        """Build the error for a first import that found nothing to write."""
+        return UpdateFailed(
+            translation_domain=DOMAIN,
+            translation_key="no_valid_history",
+            translation_placeholders={
+                "days_fetched": str(self.sync_summary["days_fetched"]),
+                "days_skipped": _describe_counts(self.sync_summary["days_skipped"]),
+                "interval_counts": _describe_counts(
+                    self.sync_summary["interval_counts"]
+                ),
+            },
+        )
+
+    def _warn_skipped_days(self, skipped_days):
+        """Log one warning per sync, only when it skipped days not yet reported."""
+        if skipped_days <= self._warned_days:
+            return
+        self._warned_days |= skipped_days
+        _LOGGER.warning(
+            "Skipped incomplete Energy Locals history. Days fetched: %s. "
+            "Days skipped by reason: %s. Days by interval count: %s",
+            self.sync_summary["days_fetched"],
+            _describe_counts(self.sync_summary["days_skipped"]),
+            _describe_counts(self.sync_summary["interval_counts"]),
+        )
+
+    def _write_statistics(self, account_id, usage_stats, cost_stats):
+        """Queue imported rows for both series."""
+        usage_id, cost_id = statistic_ids(account_id)
+        if usage_stats:
+            async_add_external_statistics(
+                self.hass,
+                _statistic_metadata(
+                    name=f"{NAME} Usage ({account_id})",
+                    statistic_id=usage_id,
+                    unit="kWh",
+                    unit_class="energy",
+                ),
+                usage_stats,
+            )
+            async_add_external_statistics(
+                self.hass,
+                _statistic_metadata(
+                    name=f"{NAME} Cost ({account_id})",
+                    statistic_id=cost_id,
+                    unit="AUD",
+                    unit_class=None,
+                ),
+                cost_stats,
+            )
+
     async def _async_update_data(self):
         result = await self._perform_sync(
             force_rebuild=asyncio.current_task() in self._rebuild_tasks
@@ -346,6 +417,12 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         return result
 
     async def _perform_sync(self, *, force_rebuild=False):
+        # Diagnostics publish this summary, so it holds only counts and reasons.
+        summary = self.sync_summary = {
+            "days_fetched": 0,
+            "days_skipped": Counter(),
+            "interval_counts": Counter(),
+        }
         entry = self.config_entry
         conf = entry.data
         start_date = datetime.date.fromisoformat(conf[CONF_START_DATE])
@@ -400,14 +477,11 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="replacement_unavailable"
                 )
+            if last_usage_ts is None and last_cost_ts is None:
+                raise self._no_valid_history()
             if last_usage_ts is None or last_cost_ts is None:
                 raise UpdateFailed(
-                    translation_domain=DOMAIN,
-                    translation_key=(
-                        "replacement_incomplete"
-                        if last_usage_ts is not None or last_cost_ts is not None
-                        else "no_valid_history"
-                    ),
+                    translation_domain=DOMAIN, translation_key="replacement_incomplete"
                 )
             return _result(price_kwh, total_cost, total_kwh)
 
@@ -415,15 +489,35 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
         usage_stats = []
         cost_stats = []
+        skipped_days = set()
         replacement_start = (
             datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
             if force_rebuild or (last_usage_ts is None) != (last_cost_ts is None)
             else None
         )
 
+        def keep_progress():
+            """Write the days completed before `day` failed, if they only append."""
+            self._warn_skipped_days(skipped_days)
+            # Stopping before the last recorded row would leave it with a stale sum.
+            if replacement_start is None and _sydney_midnight(day).timestamp() > max(
+                last_usage_ts or 0, last_cost_ts or 0
+            ):
+                self._write_statistics(account_id, usage_stats, cost_stats)
+
         while day < today:
-            intervals = _interval_starts(await self._async_fetch_day(day))
-            if not _is_day_complete([start for _point, start in intervals], day):
+            try:
+                points = await self._async_fetch_day(day)
+            except ConfigEntryAuthFailed, UpdateFailed:
+                keep_progress()
+                raise
+            intervals = _interval_starts(points)
+            summary["days_fetched"] += 1
+            summary["interval_counts"][len(points)] += 1
+            if reason := _skip_reason(
+                points, [start for _point, start in intervals], day
+            ):
+                summary["days_skipped"][reason] += 1
                 if force_rebuild:
                     raise UpdateFailed(
                         translation_domain=DOMAIN,
@@ -437,7 +531,8 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                     if last_day and day <= last_day:
                         return _result(price_kwh, db_cost, db_kwh)
                     break
-                _LOGGER.debug("Skipping incomplete historical day %s", day)
+                _LOGGER.debug("Skipping incomplete historical day %s: %s", day, reason)
+                skipped_days.add(day)
                 if last_day and day <= last_day and replacement_start is None:
                     replacement_start = _sydney_midnight(day)
                 day += datetime.timedelta(days=1)
@@ -446,6 +541,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             try:
                 buckets = _hourly_usage(intervals)
             except (KeyError, TypeError, ValueError) as err:
+                keep_progress()
                 raise UpdateFailed(
                     translation_domain=DOMAIN,
                     translation_key="invalid_interval",
@@ -469,10 +565,10 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
 
             day += datetime.timedelta(days=1)
 
+        self._warn_skipped_days(skipped_days)
+
         if not usage_stats and last_usage_ts is None:
-            raise UpdateFailed(
-                translation_domain=DOMAIN, translation_key="no_valid_history"
-            )
+            raise self._no_valid_history()
 
         if (
             replacement_start is not None
@@ -484,26 +580,6 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_domain=DOMAIN, translation_key="replacement_incomplete"
             )
 
-        if usage_stats:
-            async_add_external_statistics(
-                self.hass,
-                _statistic_metadata(
-                    name=f"{NAME} Usage ({account_id})",
-                    statistic_id=usage_id,
-                    unit="kWh",
-                    unit_class="energy",
-                ),
-                usage_stats,
-            )
-            async_add_external_statistics(
-                self.hass,
-                _statistic_metadata(
-                    name=f"{NAME} Cost ({account_id})",
-                    statistic_id=cost_id,
-                    unit="AUD",
-                    unit_class=None,
-                ),
-                cost_stats,
-            )
+        self._write_statistics(account_id, usage_stats, cost_stats)
 
         return _result(price_kwh, total_cost, total_kwh)

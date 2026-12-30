@@ -21,13 +21,14 @@ async def async_get_config_entry_diagnostics(
             entry.data, {CONF_ACCOUNT, CONF_PASSWORD, CONF_USERNAME}
         ),
         "last_statistic": {"cost": None, "usage": None},
-        "last_sync": {"result": "not_loaded", "timestamp": None},
+        "last_sync": {"result": "not_loaded", "summary": None, "timestamp": None},
         "tariffs": entry.options.get(CONF_TARIFFS),
     }
     if entry.state is not ConfigEntryState.LOADED:
         return diagnostics
 
     coordinator = entry.runtime_data
+    diagnostics["last_sync"]["summary"] = coordinator.sync_summary
     if not coordinator.last_update_success:
         diagnostics["last_sync"]["result"] = "failed"
     elif coordinator.data is not None:
