@@ -10,7 +10,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.setup import async_setup_component
@@ -21,6 +21,7 @@ from pytest_homeassistant.components.recorder.common import (
 
 from custom_components.energy_locals.api import (
     EnergyLocalsAPIError,
+    EnergyLocalsAuthError,
     EnergyLocalsRateLimitError,
 )
 from custom_components.energy_locals.button import EnergyLocalsRebuildButton
@@ -437,6 +438,67 @@ class TestRecorderRebuilds:
             },
             "timestamp": None,
         }
+
+    @pytest.mark.parametrize(
+        ("failure", "error"),
+        [
+            (EnergyLocalsAPIError("offline"), UpdateFailed),
+            (EnergyLocalsAuthError("rejected"), ConfigEntryAuthFailed),
+            (EnergyLocalsRateLimitError(retry_after=60), UpdateFailed),
+            ("invalid_interval", UpdateFailed),
+        ],
+    )
+    async def test_failed_import_keeps_completed_days(self, freezer, failure, error):
+        """A first import that fails part way resumes from the failed day."""
+        freezer.move_to("2026-10-25T00:00:00+00:00")
+        days = [self.first_day + datetime.timedelta(days=n) for n in range(9)]
+
+        def get_data(day):
+            if day != days[5]:
+                return _usage_data(day)
+            if failure == "invalid_interval":
+                return [{**point, "y": None} for point in _usage_data(day)]
+            raise failure
+
+        self.api.get_data.side_effect = get_data
+        with (
+            patch("custom_components.energy_locals.coordinator.asyncio.sleep"),
+            pytest.raises(error),
+        ):
+            await self.coordinator._perform_sync()
+
+        for rows in (await self._read_statistics()).values():
+            assert len(rows) == 5 * 24
+
+        self.api.get_data.reset_mock()
+        self.api.get_data.side_effect = _usage_data
+        result = await self.coordinator._perform_sync()
+
+        assert self.api.get_data.await_args_list[0].args == (days[5],)
+        assert result["total_kwh"] == pytest.approx(9.0)
+        after = await self._read_statistics()
+        assert after[self.statistic_ids[0]][-1]["sum"] == pytest.approx(9.0)
+        # Nine supply charges plus 9 kWh at 0.359 per kWh.
+        assert after[self.statistic_ids[1]][-1]["sum"] == pytest.approx(11.691)
+
+    @pytest.mark.parametrize("mode", ["rebuild", "missing_series", "refetch"])
+    async def test_failed_replacement_keeps_recorder_rows(self, mode):
+        """Replacing recorded rows stays all-or-nothing when a later day fails."""
+        days = [self.first_day, self.day]
+        await self._seed_statistics(days, [] if mode == "missing_series" else days)
+        before = await self._read_statistics()
+        self.api.get_data.side_effect = [
+            _usage_data(self.first_day, total=48.0),
+            EnergyLocalsRateLimitError(retry_after=60),
+        ]
+
+        with pytest.raises(
+            UpdateFailed, check=lambda err: err.translation_key == "fetch_failed"
+        ):
+            await self.coordinator._perform_sync(force_rebuild=mode == "rebuild")
+
+        assert self.api.get_data.await_count == 2
+        assert await self._read_statistics() == before
 
     async def test_later_syncs_heal_recent_days_without_duplicates(self, freezer):
         """Recent days are fetched again, so late readings replace early zeros."""

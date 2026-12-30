@@ -382,6 +382,31 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             _describe_counts(self.sync_summary["interval_counts"]),
         )
 
+    def _write_statistics(self, account_id, usage_stats, cost_stats):
+        """Queue imported rows for both series."""
+        usage_id, cost_id = statistic_ids(account_id)
+        if usage_stats:
+            async_add_external_statistics(
+                self.hass,
+                _statistic_metadata(
+                    name=f"{NAME} Usage ({account_id})",
+                    statistic_id=usage_id,
+                    unit="kWh",
+                    unit_class="energy",
+                ),
+                usage_stats,
+            )
+            async_add_external_statistics(
+                self.hass,
+                _statistic_metadata(
+                    name=f"{NAME} Cost ({account_id})",
+                    statistic_id=cost_id,
+                    unit="AUD",
+                    unit_class=None,
+                ),
+                cost_stats,
+            )
+
     async def _async_update_data(self):
         result = await self._perform_sync(
             force_rebuild=asyncio.current_task() in self._rebuild_tasks
@@ -471,8 +496,21 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             else None
         )
 
+        def keep_progress():
+            """Write the days completed before `day` failed, if they only append."""
+            self._warn_skipped_days(skipped_days)
+            # Stopping before the last recorded row would leave it with a stale sum.
+            if replacement_start is None and _sydney_midnight(day).timestamp() > max(
+                last_usage_ts or 0, last_cost_ts or 0
+            ):
+                self._write_statistics(account_id, usage_stats, cost_stats)
+
         while day < today:
-            points = await self._async_fetch_day(day)
+            try:
+                points = await self._async_fetch_day(day)
+            except ConfigEntryAuthFailed, UpdateFailed:
+                keep_progress()
+                raise
             intervals = _interval_starts(points)
             summary["days_fetched"] += 1
             summary["interval_counts"][len(points)] += 1
@@ -503,6 +541,7 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             try:
                 buckets = _hourly_usage(intervals)
             except (KeyError, TypeError, ValueError) as err:
+                keep_progress()
                 raise UpdateFailed(
                     translation_domain=DOMAIN,
                     translation_key="invalid_interval",
@@ -541,26 +580,6 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                 translation_domain=DOMAIN, translation_key="replacement_incomplete"
             )
 
-        if usage_stats:
-            async_add_external_statistics(
-                self.hass,
-                _statistic_metadata(
-                    name=f"{NAME} Usage ({account_id})",
-                    statistic_id=usage_id,
-                    unit="kWh",
-                    unit_class="energy",
-                ),
-                usage_stats,
-            )
-            async_add_external_statistics(
-                self.hass,
-                _statistic_metadata(
-                    name=f"{NAME} Cost ({account_id})",
-                    statistic_id=cost_id,
-                    unit="AUD",
-                    unit_class=None,
-                ),
-                cost_stats,
-            )
+        self._write_statistics(account_id, usage_stats, cost_stats)
 
         return _result(price_kwh, total_cost, total_kwh)
