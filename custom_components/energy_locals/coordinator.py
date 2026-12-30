@@ -125,6 +125,26 @@ def _hourly_usage(intervals):
     return buckets
 
 
+def _day_statistics(buckets, tariff, total_kwh, total_cost):
+    """Return a day's usage and cost rows, then both totals including that day."""
+    usage_stats = []
+    cost_stats = []
+    # The daily supply charge is added to the day's first hour.
+    total_cost += tariff[CONF_PRICE_SUPPLY_DOLLARS]
+    for hour in sorted(buckets):
+        total_kwh += buckets[hour]
+        total_cost += buckets[hour] * tariff[CONF_PRICE_USAGE_DOLLARS]
+        rounded_kwh = round(total_kwh, 3)
+        rounded_cost = round(total_cost, 3)
+        usage_stats.append(
+            StatisticData(start=hour, state=rounded_kwh, sum=rounded_kwh)
+        )
+        cost_stats.append(
+            StatisticData(start=hour, state=rounded_cost, sum=rounded_cost)
+        )
+    return usage_stats, cost_stats, total_kwh, total_cost
+
+
 def _result(price_kwh, total_cost, total_kwh):
     return {
         "last_synced": dt_util.now(),
@@ -292,6 +312,24 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
             day += datetime.timedelta(days=1)
         return day
 
+    async def _async_resume_day(self, statistic_ids, start_date, last_day, today):
+        """Return the first day a normal sync fetches, including any recent gap."""
+        day = max(
+            start_date,
+            min(
+                last_day + datetime.timedelta(days=1),
+                today - datetime.timedelta(days=_DATA_GRACE_DAYS),
+            ),
+        )
+        recovery_start = max(
+            start_date, today - datetime.timedelta(days=_GAP_RECOVERY_DAYS)
+        )
+        if recovery_start < day:
+            day = await self._async_first_missing_day(
+                statistic_ids, recovery_start, day
+            )
+        return day
+
     async def _async_fetch_day(self, day):
         """Fetch one day's intervals, retrying transient API failures."""
         for attempt in range(_RETRY_ATTEMPTS):
@@ -447,20 +485,9 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
         )
 
         if last_day and not force_rebuild:
-            day = max(
-                start_date,
-                min(
-                    last_day + datetime.timedelta(days=1),
-                    today - datetime.timedelta(days=_DATA_GRACE_DAYS),
-                ),
+            day = await self._async_resume_day(
+                (usage_id, cost_id), start_date, last_day, today
             )
-            recovery_start = max(
-                start_date, today - datetime.timedelta(days=_GAP_RECOVERY_DAYS)
-            )
-            if recovery_start < day:
-                day = await self._async_first_missing_day(
-                    (usage_id, cost_id), recovery_start, day
-                )
             if day <= last_day:
                 # Rows are keyed by hour, so the refetched days replace their rows.
                 total_kwh, total_cost = await self._async_sums_before(
@@ -548,21 +575,11 @@ class EnergyLocalsCoordinator(DataUpdateCoordinator[dict]):
                     translation_placeholders={"date": day.isoformat()},
                 ) from err
 
-            day_tariff = tariff_for_date(tariffs, day)
-            # The daily supply charge is added to the day's first hour.
-            total_cost += day_tariff[CONF_PRICE_SUPPLY_DOLLARS]
-            for hour in sorted(buckets):
-                total_kwh += buckets[hour]
-                total_cost += buckets[hour] * day_tariff[CONF_PRICE_USAGE_DOLLARS]
-                rounded_kwh = round(total_kwh, 3)
-                rounded_cost = round(total_cost, 3)
-                usage_stats.append(
-                    StatisticData(start=hour, state=rounded_kwh, sum=rounded_kwh)
-                )
-                cost_stats.append(
-                    StatisticData(start=hour, state=rounded_cost, sum=rounded_cost)
-                )
-
+            day_usage, day_cost, total_kwh, total_cost = _day_statistics(
+                buckets, tariff_for_date(tariffs, day), total_kwh, total_cost
+            )
+            usage_stats.extend(day_usage)
+            cost_stats.extend(day_cost)
             day += datetime.timedelta(days=1)
 
         self._warn_skipped_days(skipped_days)
