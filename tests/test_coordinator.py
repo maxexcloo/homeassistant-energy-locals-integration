@@ -360,10 +360,82 @@ class TestRecorderRebuilds:
             CONF_USERNAME: "**REDACTED**",
         }
         assert diagnostics["tariffs"] == self.entry.options[CONF_TARIFFS]
-        assert diagnostics["last_sync"] == {"result": "failed", "timestamp": None}
+        assert diagnostics["last_sync"] == {
+            "result": "failed",
+            "summary": {"days_fetched": 0, "days_skipped": {}, "interval_counts": {}},
+            "timestamp": None,
+        }
         assert diagnostics["last_statistic"] == {
             "cost": "2026-10-17T12:00:00+00:00",
             "usage": "2026-10-16T12:00:00+00:00",
+        }
+
+    async def test_no_valid_history_is_diagnosable(self, caplog, hass_client):
+        """The error, one warning and diagnostics explain every skipped day."""
+        days = [self.day - datetime.timedelta(days=n) for n in range(6, 1, -1)]
+        self.hass.config_entries.async_update_entry(
+            self.entry,
+            data={**self.entry.data, CONF_START_DATE: days[0].isoformat()},
+            options={CONF_TARIFFS: upsert_tariff([], days[0].isoformat(), 0.359, 0.94)},
+        )
+        malformed = _usage_data(days[1])
+        malformed[0]["dateValue"] = "not a date"
+        responses = {
+            days[0]: [],
+            days[1]: malformed,
+            days[2]: _usage_data(days[2])[::2],
+            days[3]: _usage_data(days[2]),
+            # Too recent to skip, so the sync stops here.
+            days[4]: [],
+        }
+        self.api.get_data.side_effect = responses.get
+        assert await async_setup_component(self.hass, "diagnostics", {})
+        with patch(
+            "custom_components.energy_locals.EnergyLocalsAPI", return_value=self.api
+        ):
+            assert await self.hass.config_entries.async_setup(self.entry.entry_id)
+            await self.hass.async_block_till_done(wait_background_tasks=True)
+        coordinator = self.entry.runtime_data
+        await coordinator.async_refresh()
+
+        reasons = (
+            "no_data (2), malformed_timestamps (1), unexpected_interval_count (1), "
+            "unexpected_interval_times (1)"
+        )
+        error = coordinator.last_exception
+        assert error.translation_key == "no_valid_history"
+        assert error.translation_placeholders == {
+            "days_fetched": "5",
+            "days_skipped": reasons,
+            "interval_counts": "0 (2), 48 (2), 24 (1)",
+        }
+        # A repeated sync does not warn again about the same days.
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "custom_components.energy_locals.coordinator"
+            and record.levelname == "WARNING"
+        ]
+        assert len(warnings) == 1
+        assert reasons in warnings[0]
+
+        client = await hass_client()
+        response = await client.get(
+            f"/api/diagnostics/config_entry/{self.entry.entry_id}"
+        )
+        assert (await response.json())["data"]["last_sync"] == {
+            "result": "failed",
+            "summary": {
+                "days_fetched": 5,
+                "days_skipped": {
+                    "malformed_timestamps": 1,
+                    "no_data": 2,
+                    "unexpected_interval_count": 1,
+                    "unexpected_interval_times": 1,
+                },
+                "interval_counts": {"0": 2, "24": 1, "48": 2},
+            },
+            "timestamp": None,
         }
 
     async def test_later_syncs_heal_recent_days_without_duplicates(self, freezer):

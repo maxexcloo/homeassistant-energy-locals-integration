@@ -100,7 +100,7 @@
       "message": "Energy Locals returned an invalid usage interval for {date}."
     },
     "no_valid_history": {
-      "message": "No valid Energy Locals history was available to import."
+      "message": "No valid Energy Locals history was available to import. Days fetched: {days_fetched}. Days skipped by reason: {days_skipped}. Days by interval count: {interval_counts}."
     },
     "rebuild_failed": {
       "message": "Energy Locals could not rebuild statistics. Check the Home Assistant logs for details."
