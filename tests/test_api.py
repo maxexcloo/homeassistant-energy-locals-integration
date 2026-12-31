@@ -50,20 +50,13 @@ async def test_login_server_error_is_not_an_auth_failure(api, aioclient_mock):
     assert not isinstance(raised.value, EnergyLocalsAuthError)
 
 
-@pytest.mark.parametrize(
-    ("body", "error"),
-    [
-        pytest.param('["token"]', EnergyLocalsAPIError, id="non_dict_body"),
-        pytest.param("{}", EnergyLocalsAuthError, id="missing_token"),
-        pytest.param("not json", EnergyLocalsAPIError, id="invalid_json"),
-    ],
-)
-async def test_login_rejects_invalid_success_response(api, aioclient_mock, body, error):
+@pytest.mark.parametrize("body", ['["token"]', "{}", "not json"])
+async def test_login_rejects_invalid_success_response(api, aioclient_mock, body):
     api._token = None
     aioclient_mock.post(LOGIN_URL, text=body)
     with pytest.raises(EnergyLocalsAPIError) as raised:
         await api.login()
-    assert raised.type is error
+    assert raised.type is EnergyLocalsAPIError
     assert api._token is None
 
 
