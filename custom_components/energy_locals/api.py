@@ -94,12 +94,9 @@ class EnergyLocalsAPI:
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise EnergyLocalsAPIError("Energy Locals login request failed") from err
 
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not data.get("token"):
             raise EnergyLocalsAPIError("Energy Locals returned invalid login data")
-        token = data.get("token")
-        if not token:
-            raise EnergyLocalsAuthError("Login response did not contain a token")
-        self._token = token
+        self._token = data["token"]
 
     async def get_data(self, date_obj):
         """Fetch usage data for a specific date."""
